@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Role Condition="'$(Role)' == ''">Desktop</Role>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <UseWindowsForms Condition="'$(Role)'=='Desktop'">true</UseWindowsForms>
+    <OutputType>Exe</OutputType>
+    <OutputType Condition="'$(Role)'=='Desktop'">WinExe</OutputType>
+    <AssemblyName Condition="'$(Role)'=='Desktop'">AWESOM-O 3000</AssemblyName>
+    <AssemblyName Condition="'$(Role)'!='Desktop'">Awesomo$(Role)</AssemblyName>
+    <ApplicationIcon>awesomo3000.ico</ApplicationIcon>
+    <PlatformTarget>x64</PlatformTarget>
+    <DefineConstants Condition="'$(Role)'=='Hook'">HOOK</DefineConstants>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <DebugType>none</DebugType>
+    <NuGetAudit>false</NuGetAudit>
+    <!-- Existing installations can still build from the local offline SDK files. -->
+    <LocalSdk Condition="Exists('lib/lib_manual/netcoreapp3.0/Microsoft.Web.WebView2.Core.dll') and Exists('lib/lib_manual/netcoreapp3.0/Microsoft.Web.WebView2.WinForms.dll') and Exists('lib/WebView2Loader.dll') and Exists('lib/Microsoft.Office.Interop.Excel.dll')">true</LocalSdk>
+    <RestoreSources Condition="'$(LocalSdk)' == 'true'">$(MSBuildProjectDirectory)\lib</RestoreSources>
+    <WebViewDir Condition="'$(LocalSdk)' == 'true'">lib/lib_manual/netcoreapp3.0</WebViewDir>
+    <ExcelDir Condition="'$(LocalSdk)' == 'true'">lib</ExcelDir>
+    <LoaderDir Condition="'$(LocalSdk)' == 'true'">lib</LoaderDir>
+    <WebViewDir Condition="'$(LocalSdk)' != 'true'">$(PkgMicrosoft_Web_WebView2)/lib_manual/netcoreapp3.0</WebViewDir>
+    <ExcelDir Condition="'$(LocalSdk)' != 'true'">$(PkgMicrosoft_Office_Interop_Excel)/lib/netstandard2.0</ExcelDir>
+    <LoaderDir Condition="'$(LocalSdk)' != 'true'">$(PkgMicrosoft_Web_WebView2)/runtimes/win-x64/native</LoaderDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="AgentEvent.cs" />
+    <Compile Include="AgentBoard.cs;HookSettings.cs" Condition="'$(Role)'!='Hook'" />
+    <Compile Include="HookSetup.cs" Condition="'$(Role)'=='Setup'" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(Role)'=='Desktop'">
+    <Compile Include="Awesomo3000.cs;AgentPanel.cs;Desktop*.cs" />
+    <!-- Select the same WinForms-only assemblies as the offline build. -->
+    <PackageReference Condition="'$(LocalSdk)' != 'true'" Include="Microsoft.Web.WebView2" Version="[1.0.2903.40]" GeneratePathProperty="true" ExcludeAssets="all" />
+    <PackageReference Condition="'$(LocalSdk)' != 'true'" Include="Microsoft.Office.Interop.Excel" Version="[15.0.4795.1001]" GeneratePathProperty="true" ExcludeAssets="all" />
+    <None Include="$(LoaderDir)/WebView2Loader.dll" Link="WebView2Loader.dll" CopyToOutputDirectory="PreserveNewest" />
+    <Reference Include="Microsoft.Web.WebView2.Core"><HintPath>$(WebViewDir)/Microsoft.Web.WebView2.Core.dll</HintPath></Reference>
+    <Reference Include="Microsoft.Web.WebView2.WinForms"><HintPath>$(WebViewDir)/Microsoft.Web.WebView2.WinForms.dll</HintPath></Reference>
+    <Reference Include="Microsoft.Office.Interop.Excel"><HintPath>$(ExcelDir)/Microsoft.Office.Interop.Excel.dll</HintPath><EmbedInteropTypes>true</EmbedInteropTypes><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>

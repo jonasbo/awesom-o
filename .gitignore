@@ -1,0 +1,53 @@
+# Default to private. Only project inputs below are candidates for Git.
+# This keeps build and release folders, DLLs, archives, IDE files, local
+# settings, .env files, hook configs and screenshots out of a normal git add.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/Awesomo.csproj
+!/AgentBoard.cs
+!/AgentEvent.cs
+!/AgentPanel.cs
+!/Awesomo3000.cs
+!/DesktopAlerts.cs
+!/DesktopAlertSettings.cs
+!/DesktopChecks.cs
+!/DesktopFrames.cs
+!/DesktopIdle.cs
+!/DesktopSettings.cs
+!/DesktopShutdown.cs
+!/HookSettings.cs
+!/HookSetup.cs
+!/IconArt.cs
+!/build.ps1
+!/icon.ps1
+!/Microsoft365.ps1
+
+# Desktop and preview assets shared by the Windows build
+!/index.html
+!/awesomo3000.js
+!/cardboard.js
+!/companion.js
+!/reactions.js
+!/workshop.js
+!/awesomo3000.ico
+!/AWESOM-O-3000-cardboard-feet.png
+!/awesomo3000-parts.png
+
+# Tests only. The checks directory also contains builds, reports and captures.
+!/test.cjs
+!/checks/
+/checks/*
+!/checks/alerts.cjs
+!/checks/cardboard.cjs
+!/checks/poses.cjs
+!/checks/sleeves.cjs
+!/checks/travel.cjs
+!/checks/shutdown.ps1
+
+# Third-party notices ship with the application. NuGet supplies the binaries.
+!/lib/
+/lib/*
+!/lib/LICENSE.txt
+!/lib/NOTICE.txt
