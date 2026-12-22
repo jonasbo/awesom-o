@@ -1,0 +1,90 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  # On main a run may be publishing a release.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: native-gpu
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native-gpu
+      - run: cargo fmt --check
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+
+      - name: Build the installer
+        id: pack
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          # The same version as the velopack crate.
+          dotnet tool install --global vpk --version 1.2.161
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          ..\.github\pack.ps1 $version dist
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Install, update and uninstall
+        run: |
+          $number = [version]'${{ steps.pack.outputs.version }}'
+          $newer = 1, 2 | ForEach-Object { "$($number.Major).$($number.Minor).$($number.Build + $_)" }
+          ..\.github\test-installer.ps1 -Setup dist\AwesomoApp-win-Setup.exe -Newer $newer -Work "$env:RUNNER_TEMP\installer"
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: failure
+          path: ${{ runner.temp }}/installer/failure.png
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: awesomo-setup
+          path: native-gpu/dist
+          if-no-files-found: error
+
+  # Publishes a version that has no release yet, so raising the version on main makes a release.
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: awesomo-setup
+          path: dist
+      - name: Publish a new version
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "$TAG is already released."
+          else
+            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "AWESOM-O 3000 ${TAG#v}" --generate-notes
+          fi

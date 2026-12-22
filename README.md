@@ -1,10 +1,20 @@
 # AWESOM-O 3000
 
-The Windows companion is a standalone Rust application using Direct3D 11 and DirectComposition. Run native-gpu/awesomo-native.exe or see the [controls, integrations and build instructions](native-gpu/README.md).
+The Windows companion is a standalone Rust application using Direct3D 11 and DirectComposition. See the [controls, integrations and build instructions](native-gpu/README.md).
+
+## Install
+
+Download [the installer](https://github.com/jonasbo/awesom-o/releases/latest/download/AwesomoApp-win-Setup.exe) from the [releases](https://github.com/jonasbo/awesom-o/releases) and run it. It installs AWESOM-O for your Windows user and needs no administrator rights. The installer is not signed, so Windows may warn about an unknown publisher: choose **More info → Run anyway**.
+
+AWESOM-O asks GitHub for a new version when it starts and every four hours, and downloads it in the background. Choose **Restart to update** in the tray menu, or it is installed the next time AWESOM-O starts. The tray menu shows the installed version.
+
+If you ran a copied awesomo-native.exe before, exit it first. The installed app keeps its preferences. Turn on **Start with Windows** again, and press Connect again for each agent in **Agent activity**, so both use the installed copy. A copied or self-built exe never updates itself.
+
+Uninstall it in Windows Settings. That also removes the startup entry and the agent hooks of the installed copy. Your preferences stay in `%LOCALAPPDATA%\Awesomo3000`.
 
 The original cardboard artwork and icon are preserved here. Rust embeds its textures and icon at build time.
 
-Run the following examples from native-gpu.
+Run the following examples from `%LOCALAPPDATA%\AwesomoApp\current`, or from native-gpu with your own build.
 
 ## Other local event triggers
 

@@ -11,24 +11,42 @@ thread_local! {
 }
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const NAME: PCWSTR = w!("AWESOM-O 3000 Rust");
+fn startup_command() -> Fallible<String> {
+    let exe = std::env::current_exe()?;
+    Ok(format!(
+        "\"{}\"",
+        exe.to_str().ok_or("Invalid executable path")?
+    ))
+}
+// Whether Windows starts this copy. An entry for another copy doesn't count, so that turning the
+// setting on in an installed copy takes over from one that was started by hand before.
 unsafe fn startup() -> bool {
-    RegGetValueW(
+    let mut buf = [0u16; 1024];
+    let mut bytes = std::mem::size_of_val(&buf) as u32;
+    let status = RegGetValueW(
         HKEY_CURRENT_USER,
         RUN.0,
         NAME.0,
         RRF_RT_REG_SZ,
         std::ptr::null_mut(),
-        std::ptr::null_mut(),
-        std::ptr::null_mut(),
-    ) == 0
+        buf.as_mut_ptr().cast(),
+        &mut bytes,
+    );
+    let text = String::from_utf16_lossy(&buf[..(bytes as usize / 2).min(buf.len())]);
+    status == 0
+        && startup_command().is_ok_and(|c| c.eq_ignore_ascii_case(text.trim_end_matches('\0')))
+}
+/// For the uninstaller.
+pub fn forget_startup() {
+    unsafe {
+        if startup() {
+            let _ = change_startup(false);
+        }
+    }
 }
 unsafe fn change_startup(enable: bool) -> Fallible<()> {
     let status = if enable {
-        let exe = std::env::current_exe()?;
-        let value = HSTRING::from(format!(
-            "\"{}\"",
-            exe.to_str().ok_or("Invalid executable path")?
-        ));
+        let value = HSTRING::from(startup_command()?);
         RegSetKeyValueW(
             HKEY_CURRENT_USER,
             RUN.0,

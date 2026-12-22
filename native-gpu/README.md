@@ -2,7 +2,7 @@
 
 ## Controls
 
-Run awesomo-native.exe (the release binary copied from target/release/awesomo-gpu.exe) on Windows x64 with hardware Direct3D 11. Drag with the left button. Right-click cycles the actions. The tray menu groups the 40 reactions and offers Fetch and Return under Travel. Fetch walks to the nearest edge and parks. Choose another action to bring the robot back. Return from home runs a full round trip. Requests during a departure wait until the robot reaches the edge. Attention finishes its current arc before switching. Keys 1 through 4 select an action when focused. Middle-click or Escape exits.
+Install AWESOM-O as the [parent README](../README.md#install) describes, or copy your own target/release/awesomo-gpu.exe to awesomo-native.exe. It needs Windows x64 with hardware Direct3D 11. Drag with the left button. Right-click cycles the actions. The tray menu groups the 40 reactions and offers Fetch and Return under Travel. Fetch walks to the nearest edge and parks. Choose another action to bring the robot back. Return from home runs a full round trip. Requests during a departure wait until the robot reaches the edge. Attention finishes its current arc before switching. Keys 1 through 4 select an action when focused. Middle-click or Escape exits.
 
 Right-click the tray robot to select an action, change height, toggle always-on-top, quiet idle, optional synthesized sound or pause, reset position, hide, restore or exit. The app imports compatible preferences and position from the original once and writes only its own rust-preview.json in the same local app data folder. The window region follows the painted shapes with a small margin around edges, so empty corners pass clicks through. Dragging triggers lift and landing poses. A double-click salutes and a tap wakes a sleeping robot. Idle eyes track nearby cursor movement. Use Idle gestures to preview any of the 7 gestures. Sleep after and Hide after use one inactivity clock. Neither passive tracking nor automatic gestures reset it. The renderer drops its material atlas while parked. Several prop effects use simplified artwork or motion. The keyboard travels from behind the torso and can reverse direction during a state change. Rust samples the joint targets, secondary motion and footwork in real time. Direct2D draws onto a Direct3D 11 swap chain via DirectComposition. The shared 2048 × 3840 BGRA material texture uses 30 MiB. Memory and power savings have not been established.
 
@@ -32,7 +32,7 @@ The automated tests use simulated COM callbacks and cell geometry. Live desktop 
 
 Use Desktop alerts in the tray to enable individual sources. Local mail starts enabled. Meeting reminders default to five minutes before the start. Choose Off to disable reminders. Windows also watches for a change to battery power at 15% or less. The app combines repeated mail and meeting requests. Pending agent requests have priority.
 
-Run these examples from the native-gpu directory with the companion listening. Enable Git and Teams for those examples.
+Run these examples from the folder of the executable with the companion listening. Enable Git and Teams for those examples.
 
     .\awesomo-native.exe mail
     .\awesomo-native.exe emit Git Commit
@@ -62,3 +62,9 @@ Use stable Rust on Windows x64. Keep the executable at the configured path after
     Start-Process $env:AWESOMO_NATIVE -ArgumentList '--smoke --capture' -Wait
 
 The optional tests need a free test pipe, local loopback and an audio device. The smoke run exercises the four height presets and verifies the projected window mask against GPU readbacks. Use --benchmark for presentation timing. The optional Microsoft 365 bridge has separate PowerShell requirements.
+
+## Release
+
+Raise `version` in Cargo.toml, run a build so Cargo.lock follows, and merge that into main. The Windows workflow tests the installer and two updates, and publishes a [GitHub release](https://github.com/jonasbo/awesom-o/releases) if that version has none yet. Installed copies update to it.
+
+[Velopack](https://velopack.io) makes the installer and the update package in .github/pack.ps1. Its package ID is `AwesomoApp` and must not become `Awesomo3000`: Velopack installs into `%LOCALAPPDATA%\<package ID>` and empties that folder when it installs or uninstalls, and `%LOCALAPPDATA%\Awesomo3000` holds the preferences.

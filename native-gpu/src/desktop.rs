@@ -471,6 +471,15 @@ unsafe fn menu(hwnd: HWND) -> windows::core::Result<()> {
         },
         false,
     )?;
+    match update::ready() {
+        Some(version) => add(16, &format!("Restart to update to {version}"), false)?,
+        None => AppendMenuW(
+            m,
+            MF_GRAYED,
+            0,
+            &HSTRING::from(concat!("Version ", env!("CARGO_PKG_VERSION"))),
+        )?,
+    }
     add(11, "Exit", false)?;
     let mut pt = POINT::default();
     GetCursorPos(&mut pt)?;
@@ -568,6 +577,12 @@ pub unsafe fn command(hwnd: HWND, id: i32) -> windows::core::Result<()> {
         12 => panel::open(),
         13 => settings::open(hwnd),
         14 | 15 => excel::command(hwnd, id == 15),
+        16 => match update::install() {
+            Ok(()) => DestroyWindow(hwnd)?,
+            Err(e) => {
+                MessageBoxW(hwnd, &HSTRING::from(e), w!("Update failed"), MB_ICONWARNING);
+            }
+        },
         _ => {}
     }
     Ok(())
