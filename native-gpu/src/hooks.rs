@@ -337,6 +337,10 @@ fn pipe(name: &str, sid: &str, first: bool) -> io::Result<OwnedHandle> {
         let err = io::Error::last_os_error();
         LocalFree(sd);
         if handle == INVALID_HANDLE_VALUE {
+            // Windows reports a taken name this way once all four instances exist.
+            if first && err.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
             return Err(err);
         }
         Ok(OwnedHandle::from_raw_handle(handle))
@@ -434,7 +438,11 @@ mod tests {
         let (name, sid) = identity(true).unwrap();
         let name = format!("{name}.{}", std::process::id());
         let p = pipe(&name, &sid, true).unwrap();
-        assert!(pipe(&name, &sid, true).is_err());
+        let taken = || pipe(&name, &sid, true).unwrap_err().kind();
+        assert_eq!(taken(), io::ErrorKind::PermissionDenied);
+        let rest: Vec<_> = (0..3).map(|_| pipe(&name, &sid, false).unwrap()).collect();
+        assert_eq!(taken(), io::ErrorKind::PermissionDenied);
+        drop(rest);
         let (tx, rx) = mpsc::channel();
         let payload = serde_json::to_vec(&Event {
             session: "ok".into(),

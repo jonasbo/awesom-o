@@ -37,6 +37,11 @@ function Wait-Until([string] $What, [scriptblock] $Condition) {
     [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
     $image.Save("$Work\failure.png")
     Get-Process awesomo-native, Update -ErrorAction Ignore | Format-Table Id, ProcessName, MainWindowTitle | Out-Host
+    foreach ($process in Get-Process awesomo-native -ErrorAction Ignore | Where-Object MainWindowTitle) {
+        # The words of an error message.
+        [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle).FindAll(
+            [System.Windows.Automation.TreeScope]::Subtree, [System.Windows.Automation.Condition]::TrueCondition).Current.Name | Out-Host
+    }
     Get-ChildItem $app -Recurse -ErrorAction Ignore | Select-Object -ExpandProperty FullName | Out-Host
     Get-Content "$app\velopack.log", "$env:LOCALAPPDATA\velopack\velopack.log" -Tail 60 -ErrorAction Ignore | Out-Host
     throw "timed out: $What"
