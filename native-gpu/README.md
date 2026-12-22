@@ -1,0 +1,64 @@
+# AWESOM-O 3000 for Windows, native Rust build
+
+## Controls
+
+Run awesomo-native.exe (the release binary copied from target/release/awesomo-gpu.exe) on Windows x64 with hardware Direct3D 11. Drag with the left button. Right-click cycles the actions. The tray menu groups the 40 reactions and offers Fetch and Return under Travel. Fetch walks to the nearest edge and parks. Choose another action to bring the robot back. Return from home runs a full round trip. Requests during a departure wait until the robot reaches the edge. Attention finishes its current arc before switching. Keys 1 through 4 select an action when focused. Middle-click or Escape exits.
+
+Right-click the tray robot to select an action, change height, toggle always-on-top, quiet idle, optional synthesized sound or pause, reset position, hide, restore or exit. The app imports compatible preferences and position from the original once and writes only its own rust-preview.json in the same local app data folder. The window region follows the painted shapes with a small margin around edges, so empty corners pass clicks through. Dragging triggers lift and landing poses. A double-click salutes and a tap wakes a sleeping robot. Idle eyes track nearby cursor movement. Use Idle gestures to preview any of the 7 gestures. Sleep after and Hide after use one inactivity clock. Neither passive tracking nor automatic gestures reset it. The renderer drops its material atlas while parked. Several prop effects use simplified artwork or motion. The keyboard travels from behind the torso and can reverse direction during a state change. Rust samples the joint targets, secondary motion and footwork in real time. Direct2D draws onto a Direct3D 11 swap chain via DirectComposition. The shared 2048 × 3840 BGRA material texture uses 30 MiB. Memory and power savings have not been established.
+
+## Idle and usage
+
+Awake idle targets 30 fps. Quiet idle reduces gesture frequency. Coding and Terminal use a side-facing laptop. Typing keeps the separate keyboard. Mechanical repair gestures, welding and wiring are excluded from normal use.
+
+Every 30 seconds the listening companion checks recent local Codex session files under CODEX_HOME or the default user .codex folder for token_count rate limits. It reads up to 512 KiB from each of four recent files when the latest file changes. It keeps only the exhaustion reset time in memory and sends nothing. At 5% or less remaining in either the five-hour or weekly window he looks tired until reset or a newer reading clears it. Missing records can delay changes. Preview and smoke modes do not read session files.
+
+## Settings and monitoring
+
+Open Settings from the tray to enter a height from 100 to 200 pixels, set idle timers up to 1440 minutes and meeting reminders up to 120 minutes, or change appearance, notifications and event sources. Start with Windows manages a separate current-user Run value named AWESOM-O 3000 Rust. Only one companion can own the agent pipe.
+
+Health monitoring starts disabled. Enter up to 32 HTTPS URLs, one per line, enable monitoring and save. Use endpoints without credentials, secrets or fragments. URLs are saved in the local preferences file. Checks run only in the listening companion, never in preview, smoke or benchmark mode. The interval is 15 to 3600 seconds. A new failure triggers Alarm even while agent reactions are paused. An endpoint must recover before it can trigger another alarm. Click the balloon or open Settings to inspect results. Preview alarm only plays the reaction.
+
+The monitor uses Windows WinHTTP with certificate validation, no automatic authentication, no cookies and no redirects. Responses are limited to 64 KiB with an eight-second report deadline. Success requires HTTP 2xx and a healthy text or JSON value such as OK, healthy, up, true or pass. The test suite checks the transport against a local HTTP fixture in the test build only. Release checks always require HTTPS.
+
+## Excel
+
+Open a workbook in Windows desktop Excel. Right-click the tray robot and choose Connect to running Excel. Disconnect Excel ends the subscription. This connection lasts for the session and is independent of the Excel script signal setting. The app attaches to one running Excel instance through Windows COM. It does not start Excel, change workbook contents, save a file or install an add-in.
+
+Worksheet edits trigger Typing, opening a workbook triggers Scanning, and a completed save triggers Success or Error. Recalculation triggers Calculating when the previous reaction has finished. Active agents take precedence. Choose Point to selected Excel cell to position the robot beside a visible cell. This uses the active pane and scales the pointing offset to the robot height. Leave space on the right of the cell.
+
+The automated tests use simulated COM callbacks and cell geometry. Live desktop Excel, frozen panes and mixed-DPI displays still need verification.
+
+## Desktop alerts
+
+Use Desktop alerts in the tray to enable individual sources. Local mail starts enabled. Meeting reminders default to five minutes before the start. Choose Off to disable reminders. Windows also watches for a change to battery power at 15% or less. The app combines repeated mail and meeting requests. Pending agent requests have priority.
+
+Run these examples from the native-gpu directory with the companion listening. Enable Git and Teams for those examples.
+
+    .\awesomo-native.exe mail
+    .\awesomo-native.exe emit Git Commit
+    .\awesomo-native.exe emit Teams Call
+    .\awesomo-native.exe calendar Teams none
+
+Use the source and signal names in the parent README. Each calendar command replaces one Teams or Outlook snapshot with up to 100 comma-separated UTC ticks (100 ns since 0001-01-01) or none. The optional Microsoft365.ps1 in this folder uses the Rust executable for delivery. Run .\Microsoft365.ps1 -SelfTest for offline checks. The optional live bridge requires PowerShell 7, Microsoft.Graph.Authentication and user sign-in. Use -Meetings for Teams meetings or -Calendar for all timed Outlook appointments. Enable the corresponding source first. The companion does not need the bridge for local events.
+
+## Sound effects
+
+Turn on Sound effects in the tray menu. Rust synthesizes the action cues, alternating footsteps, contact clicks and landing chime on a background thread. Overlapping sounds share a 48 kHz mono PCM stream. The device closes after the queue drains. The score test compares the 47 original states with the mechanism calls recorded from companion.js in src/audio.json. Oscillator harmonics and the noise texture can differ from Web Audio. The ignored silent_output test needs a Windows playback device.
+
+## Event compatibility
+
+Normal launch listens on the current Windows user and session pipe. If another instance already owns it, Rust runs in preview mode. Use --preview to run without listening, or --agents to require ownership. Double-click the tray icon to open Agent activity. Inspect requests and child sessions, switch to an agent, pause reactions or configure notifications, test celebrations and active app badges. Approvals stay in the agent app.
+
+Launching the companion leaves hook files alone. Connect replaces recognized AwesomoHook.exe entries for that agent with calls to this executable. Existing settings are backed up alongside the file. Remove Rust hooks removes the Rust entries only. Keep the executable in place after connecting. For the command line use awesomo-native.exe Codex status, connect or remove. Substitute Claude for Codex to manage Claude Code. The same binary accepts --hook Codex or --hook Claude with JSON on stdin. Add --test on both sides for an isolated test pipe. The board tracks requests, tool completion, subagents and expiry. Research, downloads and generic tools use the silent Phone animation. It can also be previewed under Results and helpers. Download completion shows Package. Other tools keep their dedicated animations. Agent work stays on screen. Only the idle hide timer triggers automatic departure. Goodbye waves in place. Manual Hide, Fetch and Return are still available. Use --panel-test for a synthetic offscreen panel capture.
+
+Run --smoke for a short desktop test without loading or saving preferences.
+## Build and test
+
+Use stable Rust on Windows x64. Keep the executable at the configured path after connecting agent hooks.
+
+    cargo build --release --locked
+    $env:AWESOMO_NATIVE = (Resolve-Path .\target\release\awesomo-gpu.exe).Path
+    cargo test --release --locked -- --include-ignored
+    Start-Process $env:AWESOMO_NATIVE -ArgumentList '--smoke --capture' -Wait
+
+The optional tests need a free test pipe, local loopback and an audio device. The smoke run exercises the four height presets and verifies the projected window mask against GPU readbacks. Use --benchmark for presentation timing. The optional Microsoft 365 bridge has separate PowerShell requirements.

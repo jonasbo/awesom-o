@@ -1,0 +1,10 @@
+/assets/*
+!/assets/materials.png
+!/assets/robot.ico
+!/assets/reference.json
+/target/
+/node_modules/
+*.exe
+*.txt
+
+!/assets/reactions.json
