@@ -6,10 +6,13 @@
 !/AWESOM-O-3000-cardboard-feet.png
 !/awesomo3000-parts.png
 !/awesomo3000.ico
+!/.github/
 !/native-gpu/
 /native-gpu/*
 !/native-gpu/.gitignore
 !/native-gpu/README.md
+!/native-gpu/.cargo/
+!/native-gpu/build.rs
 !/native-gpu/Cargo.toml
 !/native-gpu/Cargo.lock
 !/native-gpu/src/

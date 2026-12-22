@@ -94,6 +94,12 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
             Err(e) => return Err(e.into()),
         }
     };
+    if !test && rx.is_some() {
+        if update::apply() {
+            return Ok(());
+        }
+        update::watch();
+    }
     panel::init(test, rx.is_some());
     let mut board = board::Board::default();
     let mut notices = alerts::Queue::default();
@@ -722,6 +728,7 @@ mod health;
 mod hooks;
 mod panel;
 mod setup;
+mod update;
 fn main() {
     let args: Vec<_> = std::env::args().collect();
     if matches!(
@@ -760,6 +767,8 @@ fn main() {
         }
         return;
     }
+    // After the commands above, which agents run often and which never install anything.
+    update::begin();
     let bench = std::env::args().any(|a| a == "--benchmark");
     let mut log = String::new();
     let result = unsafe { run(&mut log, bench) };

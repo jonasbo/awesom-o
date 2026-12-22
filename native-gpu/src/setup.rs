@@ -219,6 +219,25 @@ impl Settings {
         })
     }
     pub fn change(&self, enable: bool) -> Fallible<()> {
+        // Removal is scoped to the Rust helper. Connect can migrate legacy commands.
+        self.edit(
+            enable,
+            |h| matches!(self.owned(h), Some(native) if native || enable),
+        )
+    }
+    /// Removes the hooks that run this very executable, for the uninstaller. Those of another
+    /// copy stay.
+    pub fn forget(&self) -> Fallible<()> {
+        let own = self.command("")?["command"].clone();
+        let own = own.as_str().unwrap_or_default();
+        self.edit(false, |h| {
+            self.owned(h) == Some(true)
+                && h["command"]
+                    .as_str()
+                    .is_some_and(|c| c.eq_ignore_ascii_case(own))
+        })
+    }
+    fn edit(&self, enable: bool, unwanted: impl Fn(&Value) -> bool) -> Fallible<()> {
         let (original, mut doc) = self.load()?;
         if enable && !self.exe.is_file() {
             return Err("The companion executable is missing".into());
@@ -242,8 +261,7 @@ impl Settings {
             groups.retain_mut(|g| {
                 let list = g["hooks"].as_array_mut().unwrap();
                 let n = list.len();
-                // Removal is scoped to the Rust helper. Connect can migrate legacy commands.
-                list.retain(|h| !matches!(self.owned(h),Some(native) if native||enable));
+                list.retain(|h| !unwanted(h));
                 removed |= n != list.len();
                 n == 0 || !list.is_empty()
             });
@@ -369,6 +387,16 @@ mod tests {
             let once = fs::read(&s.path)?;
             s.change(true)?;
             assert_eq!(once, fs::read(&s.path)?);
+            let other = Settings {
+                path: s.path.clone(),
+                exe: dir.join("other").join("awesomo-native.exe"),
+                source: agent.into(),
+            };
+            other.forget()?;
+            assert_eq!(once, fs::read(&s.path)?);
+            s.forget()?;
+            assert_eq!(s.load()?.1, doc);
+            s.change(true)?;
             s.change(false)?;
             assert_eq!(s.load()?.1, doc);
             for invalid in [
@@ -389,7 +417,7 @@ mod tests {
                 .flatten()
                 .filter(|e| e.path().extension().is_some_and(|s| s == "bak"))
                 .count(),
-            4
+            8
         );
         fs::remove_dir_all(dir)?;
         Ok(())
