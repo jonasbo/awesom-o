@@ -11,7 +11,8 @@ use std::{
     thread,
 };
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const WIDTH: usize = 38;
+/// About one line of his bubble.
+const WIDTH: usize = 32;
 
 #[derive(Clone, Default)]
 pub struct Pulls {
@@ -98,10 +99,10 @@ fn list(lines: &mut Vec<String>, all: Vec<String>, total: usize, most: usize) {
 fn left(l: &Left) -> String {
     let (who, place) = (&l.source, &l.project);
     match l.state {
-        State::Asked => format!("{who} waits for you in {place}"),
-        State::Failed => format!("{who} stopped with an error in {place}"),
-        State::Tests => format!("{who} left failing tests in {place}"),
-        State::Working => format!("{who} did not finish in {place}"),
+        State::Asked => format!("{place}: {who} waits for you"),
+        State::Failed => format!("{place}: {who} hit an error"),
+        State::Tests => format!("{place}: {who}'s tests fail"),
+        State::Working => format!("{place}: {who} is not done"),
     }
 }
 /// None if there is nothing to tell. If the user asked for it, it also tells what is missing.
@@ -121,14 +122,22 @@ pub fn text(facts: &Facts, open: &[Left], robot: bool, asked: bool) -> Option<St
         None if asked => lines.push("Meetings: open classic Outlook first.".into()),
         _ => {}
     }
+    let gap = |lines: &mut Vec<String>| {
+        if !lines.is_empty() {
+            lines.push(String::new())
+        }
+    };
+    if facts
+        .pulls
+        .as_ref()
+        .map_or(asked, |p| asked || p.count + p.reviews > 0)
+    {
+        gap(&mut lines)
+    }
     match &facts.pulls {
         Some(p) => {
             if p.count > 0 {
-                lines.push(count(
-                    p.count,
-                    "open pull request of yours:",
-                    "open pull requests of yours:",
-                ));
+                lines.push(count(p.count, "open pull request:", "open pull requests:"));
                 let mine = p
                     .mine
                     .iter()
@@ -139,8 +148,8 @@ pub fn text(facts: &Facts, open: &[Left], robot: bool, asked: bool) -> Option<St
             if p.reviews > 0 {
                 lines.push(count(
                     p.reviews,
-                    "pull request waits for your review.",
-                    "pull requests wait for your review.",
+                    "waits for your review",
+                    "wait for your review",
                 ))
             }
             if asked && p.count + p.reviews == 0 {
@@ -151,6 +160,7 @@ pub fn text(facts: &Facts, open: &[Left], robot: bool, asked: bool) -> Option<St
         None => {}
     }
     if !open.is_empty() {
+        gap(&mut lines);
         lines.push("Left unfinished:".into());
         list(&mut lines, open.iter().map(left).collect(), open.len(), 3)
     }
@@ -185,7 +195,7 @@ pub fn missed(turns: u32, waiting: &[&Left], alarms: &[String]) -> String {
         3,
     );
     for what in alarms.iter().take(3) {
-        lines.push(short(format!("{what} needs a look")))
+        lines.push(format!("{what} needs a look"))
     }
     lines.join("\n")
 }
@@ -214,7 +224,7 @@ mod tests {
         };
         assert_eq!(
             text(&facts, &[open(State::Asked)], false, false).unwrap(),
-            "Good morning.\n2 meetings today:\n09:30 Stand-up\n14:00\n6 open pull requests of yours:\nawesom-o #2 Speech, shows and a very…\nswiftbox #7 Fix\nand 4 more\n1 pull request waits for your review.\nLeft unfinished:\nClaude waits for you in meritax"
+            "Good morning.\n2 meetings today:\n09:30 Stand-up\n14:00\n\n6 open pull requests:\nawesom-o #2 Speech, shows and a…\nswiftbox #7 Fix\nand 4 more\n1 waits for your review\n\nLeft unfinished:\nmeritax: Claude waits for you"
         );
     }
     #[test]
@@ -243,7 +253,7 @@ mod tests {
         assert_eq!(lines, ["0", "1", "2", "and 3 more"]);
         assert_eq!(
             missed(2, &[&open(State::Asked)], &["example.com (HTTP 503)".into()]),
-            "During your call:\n2 agent turns finished\nClaude waits for you in meritax\nexample.com (HTTP 503) needs a look"
+            "During your call:\n2 agent turns finished\nmeritax: Claude waits for you\nexample.com (HTTP 503) needs a look"
         );
     }
 }

@@ -716,7 +716,7 @@ mod tests {
         assert_eq!(
             (c.words(), c.show()),
             (
-                Some("Good morning.\n2 meetings today:\n11:00 Review\n11:40\nLeft unfinished:\nClaude waits for you in meritax"),
+                Some("Good morning.\n2 meetings today:\n11:00 Review\n11:40\n\nLeft unfinished:\nmeritax: Claude waits for you"),
                 Some("Presenting")
             )
         );
@@ -789,7 +789,7 @@ mod tests {
         assert_eq!(c.words(), Some("Claude needs approval in swiftbox."));
         request(Request::Seen("Claude".into(), "b".into()));
         c.tick(&moment(11_000), &taste(), &mut b);
-        assert_eq!(c.words(), Some("During your call:\n3 agent turns finished\nClaude waits for you in swiftbox\nexample.com needs a look"));
+        assert_eq!(c.words(), Some("During your call:\n3 agent turns finished\nswiftbox: Claude waits for you\nexample.com needs a look"));
         c.tick(&moment(60_000), &taste(), &mut b);
         assert_eq!(c.words(), None);
     }
