@@ -12,7 +12,7 @@ use std::{
 };
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// About one line of his bubble.
-const WIDTH: usize = 32;
+const WIDTH: usize = 30;
 
 #[derive(Clone, Default)]
 pub struct Pulls {
@@ -224,7 +224,7 @@ mod tests {
         };
         assert_eq!(
             text(&facts, &[open(State::Asked)], false, false).unwrap(),
-            "Good morning.\n2 meetings today:\n09:30 Stand-up\n14:00\n\n6 open pull requests:\nawesom-o #2 Speech, shows and a…\nswiftbox #7 Fix\nand 4 more\n1 waits for your review\n\nLeft unfinished:\nmeritax: Claude waits for you"
+            "Good morning.\n2 meetings today:\n09:30 Stand-up\n14:00\n\n6 open pull requests:\nawesom-o #2 Speech, shows and…\nswiftbox #7 Fix\nand 4 more\n1 waits for your review\n\nLeft unfinished:\nmeritax: Claude waits for you"
         );
     }
     #[test]
