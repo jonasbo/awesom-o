@@ -24,6 +24,17 @@ struct Preferences {
     sleep_minutes: u64,
     hide_minutes: u64,
     position: Option<(i32, i32)>,
+    voice: String,
+    outfit: String,
+    /// Minutes since midnight, or 0 for no daily report.
+    report_at: u32,
+    briefing: bool,
+    /// Step aside during calls.
+    manners: bool,
+    /// Stay out of shared screens, recordings and screenshots.
+    unseen: bool,
+    /// Apps that use the microphone all day.
+    ignored: Vec<String>,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -44,10 +55,17 @@ impl Default for Preferences {
             sleep_minutes: 0,
             hide_minutes: 15,
             position: None,
+            voice: voice::VOICES[0].into(),
+            outfit: outfit::OUTFITS[0].into(),
+            report_at: 1020,
+            briefing: true,
+            manners: true,
+            unseen: true,
+            ignored: vec![],
         }
     }
 }
-fn folder() -> Option<PathBuf> {
+pub fn folder() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Awesomo3000"))
 }
 impl Preferences {
@@ -74,6 +92,7 @@ impl Preferences {
         p.size = p.size.clamp(100, 200);
         p.sleep_minutes = p.sleep_minutes.min(1440);
         p.hide_minutes = p.hide_minutes.min(1440);
+        p.report_at = p.report_at.min(1439);
         p
     }
     fn persist(&self) -> Fallible<()> {
@@ -99,6 +118,21 @@ struct Desktop {
     health_balloon: bool,
     taskbar: u32,
     status: String,
+    /// The user is in a call or gives a presentation.
+    call: bool,
+    /// The user called him back during the call.
+    insisted: bool,
+    listening: Vec<String>,
+}
+impl Desktop {
+    fn aside(&self) -> bool {
+        self.call && self.prefs.manners && !self.insisted
+    }
+    /// Comes when the user asks, also during a call.
+    fn appear(&mut self) {
+        self.hidden = false;
+        self.insisted = self.call
+    }
 }
 thread_local! {static STATE:RefCell<Desktop>=RefCell::new(Desktop::default());}
 pub fn configure_health(allowed: bool) {
@@ -115,7 +149,63 @@ pub fn configure_health(allowed: bool) {
     })
 }
 pub fn hidden() -> bool {
-    STATE.with_borrow(|s| s.hidden)
+    STATE.with_borrow(|s| s.hidden || s.aside())
+}
+/// He is away because of a call.
+pub fn aside() -> bool {
+    STATE.with_borrow(|s| s.aside())
+}
+pub fn set_call(call: bool) {
+    STATE.with_borrow_mut(|s| {
+        s.call = call;
+        s.insisted &= call
+    })
+}
+pub fn watch_calls(watch: &mut manners::Watch, now: u64) {
+    let ignored = STATE.with_borrow(|s| s.prefs.ignored.clone());
+    set_call(watch.poll(now, &ignored));
+    STATE.with_borrow_mut(|s| s.listening.clone_from(&watch.apps))
+}
+/// Older versions of Windows would show a black box instead of nothing.
+fn can_veil() -> bool {
+    static NEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *NEW.get_or_init(|| {
+        use windows_sys::Win32::System::Registry::*;
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
+        let mut text = [0u16; 16];
+        let mut size = std::mem::size_of_val(&text) as u32;
+        let code = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion").as_ptr(),
+                wide("CurrentBuildNumber").as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                text.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        let build = String::from_utf16_lossy(&text);
+        code == 0
+            && build
+                .trim_end_matches('\0')
+                .parse()
+                .is_ok_and(|n: u32| n >= 19041)
+    })
+}
+/// Keeps a window out of shared screens. It stays visible on the monitor itself.
+pub unsafe fn veil(hwnd: HWND, done: &mut Option<bool>) {
+    let unseen = STATE.with_borrow(|s| s.prefs.unseen) && can_veil();
+    if done.replace(unseen) != Some(unseen) {
+        let _ = SetWindowDisplayAffinity(
+            hwnd,
+            if unseen {
+                WDA_EXCLUDEFROMCAPTURE
+            } else {
+                WDA_NONE
+            },
+        );
+    }
 }
 pub fn timeouts() -> (u64, u64) {
     STATE.with_borrow(|s| (s.prefs.sleep_minutes, s.prefs.hide_minutes))
@@ -178,6 +268,80 @@ pub fn wake() {
 pub fn auto_hide() {
     STATE.with_borrow_mut(|s| s.hidden = true)
 }
+pub fn on_top() -> bool {
+    STATE.with_borrow(|s| s.prefs.on_top)
+}
+pub fn taste() -> companion::Taste {
+    STATE.with_borrow(|s| companion::Taste {
+        voice: s.prefs.voice.clone(),
+        quiet: s.prefs.quiet,
+        celebrate: s.prefs.celebrate,
+        paused: s.paused,
+        report: Some(s.prefs.report_at).filter(|m| *m > 0),
+        briefing: s.prefs.briefing,
+    })
+}
+pub fn outfit(date: &str) -> &'static str {
+    let mut parts = date.split('-').filter_map(|n| n.parse().ok());
+    let mut next = || parts.next().unwrap_or(0);
+    let (year, month, day) = (next(), next(), next());
+    STATE.with_borrow(|s| outfit::wear(&s.prefs.outfit, year, month, day))
+}
+/// Today's counts, and the unfinished work of the last days.
+pub fn load_day() -> stats::Day {
+    folder()
+        .and_then(|dir| fs::read(dir.join("today.json")).ok())
+        .and_then(|data| serde_json::from_slice(&data).ok())
+        .unwrap_or_default()
+}
+pub fn save_day(day: &stats::Day) {
+    if let Some(dir) = folder() {
+        let _ = fs::create_dir_all(&dir);
+        let _ = fs::write(
+            dir.join("today.json"),
+            serde_json::to_vec(day).unwrap_or_default(),
+        );
+    }
+}
+fn local(unix: u64) -> Option<SYSTEMTIME> {
+    use windows::Win32::System::Time::*;
+    let ticks = (unix + 11_644_473_600) * 10_000_000;
+    let file = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    let ok = unsafe {
+        FileTimeToSystemTime(&file, &mut utc).is_ok()
+            && SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).is_ok()
+    };
+    ok.then_some(local)
+}
+fn today(time: &SYSTEMTIME) -> bool {
+    let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    (time.wYear, time.wMonth, time.wDay) == (now.wYear, now.wMonth, now.wDay)
+}
+/// Minutes since midnight, if it is today.
+pub fn minutes_today(unix: u64) -> Option<u32> {
+    local(unix)
+        .filter(today)
+        .map(|t| t.wHour as u32 * 60 + t.wMinute as u32)
+}
+/// "at 14:20" today, or the date.
+pub fn local_time(unix: u64) -> String {
+    let Some(local) = local(unix) else {
+        return "later".into();
+    };
+    if today(&local) {
+        format!("at {:02}:{:02}", local.wHour, local.wMinute)
+    } else {
+        format!(
+            "on {:02}/{:02} at {:02}:{:02}",
+            local.wDay, local.wMonth, local.wHour, local.wMinute
+        )
+    }
+}
 pub fn quiet() -> bool {
     STATE.with_borrow(|s| s.prefs.quiet)
 }
@@ -228,6 +392,9 @@ pub unsafe fn balloon(hwnd: HWND, source: &str) {
     )
 }
 pub unsafe fn notify(hwnd: HWND, text: &str, warning: bool) {
+    if aside() {
+        return;
+    }
     STATE.with_borrow_mut(|s| s.health_balloon = warning);
     let mut data = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
@@ -352,6 +519,144 @@ pub unsafe fn save_position(hwnd: HWND) {
         })
     }
 }
+/// Apps that use the microphone or camera now, and the ones that the user told him to ignore.
+fn microphone_apps() -> Vec<(String, bool)> {
+    STATE.with_borrow(|s| {
+        let ignored = &s.prefs.ignored;
+        let new = s.listening.iter().filter(|a| !ignored.contains(a));
+        ignored
+            .iter()
+            .map(|a| (a.clone(), true))
+            .chain(new.map(|a| (a.clone(), false)))
+            .take(20)
+            .collect()
+    })
+}
+const REPORTS: [u32; 7] = [0, 960, 990, 1020, 1050, 1080, 1200];
+const TIMERS: [u32; 4] = [15, 25, 50, 90];
+unsafe fn companion_menu(m: HMENU) -> windows::core::Result<()> {
+    let group = |label: &str| -> windows::core::Result<HMENU> {
+        let sub = CreatePopupMenu()?;
+        AppendMenuW(m, MF_POPUP, sub.0 as usize, &HSTRING::from(label))?;
+        Ok(sub)
+    };
+    let add = |sub: HMENU, id: usize, label: &str, checked: bool| {
+        AppendMenuW(
+            sub,
+            if checked { MF_CHECKED } else { MF_STRING },
+            id,
+            &HSTRING::from(label),
+        )
+    };
+    let (voice, outfit, report) = STATE.with_borrow(|s| {
+        (
+            s.prefs.voice.clone(),
+            s.prefs.outfit.clone(),
+            s.prefs.report_at,
+        )
+    });
+    let (briefing, manners, unseen) =
+        STATE.with_borrow(|s| (s.prefs.briefing, s.prefs.manners, s.prefs.unseen));
+    let apps = microphone_apps();
+    AppendMenuW(m, MF_SEPARATOR, 0, None)?;
+    let left = companion::focus_left();
+    let sub = group(&match left {
+        Some(minutes) => format!("Focus timer ({minutes} min left)"),
+        None => "Focus timer".into(),
+    })?;
+    for minutes in TIMERS {
+        add(
+            sub,
+            8100 + minutes as usize,
+            &format!("{minutes} min"),
+            false,
+        )?;
+    }
+    if left.is_some() {
+        add(sub, 8100, "Stop", false)?;
+    }
+    let sub = group("Daily report")?;
+    add(sub, 8000, "Show today", false)?;
+    AppendMenuW(sub, MF_SEPARATOR, 0, None)?;
+    let mut times = REPORTS.to_vec();
+    if !times.contains(&report) {
+        times.push(report)
+    }
+    for at in times {
+        let label = if at == 0 {
+            "Off".into()
+        } else {
+            format!("At {:02}:{:02}", at / 60, at % 60)
+        };
+        add(sub, 10000 + at as usize, &label, at == report)?;
+    }
+    let sub = group("Morning briefing")?;
+    add(sub, 8003, "Show now", false)?;
+    add(sub, 8004, "Every morning", briefing)?;
+    let sub = group("Calls and screen sharing")?;
+    add(sub, 8030, "Step aside during calls", manners)?;
+    add(
+        sub,
+        8031,
+        "Stay out of shared screens and screenshots",
+        unseen,
+    )?;
+    if !apps.is_empty() {
+        AppendMenuW(sub, MF_SEPARATOR, 0, None)?;
+    }
+    for (i, (name, ignored)) in apps.iter().enumerate() {
+        add(sub, 8040 + i, &format!("{name} is not a call"), *ignored)?;
+    }
+    let sub = group("Voice")?;
+    for (i, name) in voice::VOICES.iter().enumerate() {
+        add(sub, 8010 + i, name, *name == voice)?;
+    }
+    let sub = group("Outfit")?;
+    for (i, name) in outfit::OUTFITS.iter().enumerate() {
+        add(sub, 8020 + i, name, *name == outfit)?;
+    }
+    add(m, 8001, "Pitch a movie", false)?;
+    let claude = setup::Settings::user("Claude");
+    add(
+        m,
+        8002,
+        "Show Claude limits on his gauge",
+        claude.is_ok_and(|s| s.reads_limits()),
+    )
+}
+/// Asks before it changes the settings of Claude Code.
+unsafe fn claude_limits(hwnd: HWND) {
+    let result = setup::Settings::user("Claude").and_then(|s| {
+        let enable = !s.reads_limits();
+        let note = format!(
+            "{}\n\n{}\n\nThe file is backed up before changes.",
+            if enable {
+                "Add a status line to Claude Code? It shows your 5-hour and weekly limit, and passes them to AWESOM-O. It appears in the terminal, for Claude subscriptions."
+            } else {
+                "Remove the AWESOM-O status line from Claude Code?"
+            },
+            s.path.display()
+        );
+        if MessageBoxW(
+            hwnd,
+            &HSTRING::from(note),
+            w!("AWESOM-O 3000"),
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+        ) == IDYES
+        {
+            s.read_limits(enable)?
+        }
+        Ok(())
+    });
+    if let Err(e) = result {
+        MessageBoxW(
+            hwnd,
+            &HSTRING::from(e.to_string()),
+            w!("AWESOM-O 3000"),
+            MB_ICONWARNING,
+        );
+    }
+}
 unsafe fn menu(hwnd: HWND) -> windows::core::Result<()> {
     let m = CreatePopupMenu()?;
     let (top, quiet, sound, size, hidden, paused, status) = STATE.with_borrow(|s| {
@@ -360,7 +665,7 @@ unsafe fn menu(hwnd: HWND) -> windows::core::Result<()> {
             s.prefs.quiet,
             s.prefs.sound,
             s.prefs.size,
-            s.hidden,
+            s.hidden || s.aside(),
             s.paused,
             s.status.clone(),
         )
@@ -376,6 +681,7 @@ unsafe fn menu(hwnd: HWND) -> windows::core::Result<()> {
     if !status.is_empty() {
         AppendMenuW(m, MF_GRAYED, 0, &HSTRING::from(status.as_str()))?;
     }
+    add(8005, "Ask a question…", false)?;
     add(12, "Agent activity…", false)?;
     add(13, &health::label(), false)?;
     add(
@@ -402,7 +708,8 @@ unsafe fn menu(hwnd: HWND) -> windows::core::Result<()> {
         ("Gestures", 13..24),
         ("Work", 24..35),
         ("Results and helpers", 35..travel::FETCH),
-        ("Travel", travel::FETCH..ACTIONS.len()),
+        ("Travel", travel::FETCH..travel::RETURN + 1),
+        ("Shows", travel::RETURN + 1..ACTIONS.len()),
     ] {
         let sub = CreatePopupMenu()?;
         AppendMenuW(m, MF_POPUP, sub.0 as usize, &HSTRING::from(name))?;
@@ -453,6 +760,8 @@ unsafe fn menu(hwnd: HWND) -> windows::core::Result<()> {
             )?;
         }
     }
+    companion_menu(m)?;
+    AppendMenuW(m, MF_SEPARATOR, 0, None)?;
     add(5, "Always on top", top)?;
     add(6, "Quiet idle", quiet)?;
     add(7, "Sound effects", sound)?;
@@ -518,8 +827,52 @@ pub unsafe fn command(hwnd: HWND, id: i32) -> windows::core::Result<()> {
                 s.prefs.save()
             }
         }),
+        8000 | 8001 | 8003 | 8100..=8190 => {
+            STATE.with_borrow_mut(Desktop::appear);
+            companion::request(match id {
+                8000 => companion::Request::Report,
+                8001 => companion::Request::Pitch,
+                8003 => companion::Request::Briefing,
+                _ => companion::Request::Focus((id - 8100) as u32),
+            })
+        }
+        8002 => claude_limits(hwnd),
+        8005 => {
+            STATE.with_borrow_mut(Desktop::appear);
+            let _ = ask::open(hwnd);
+        }
+        8040..=8059 => {
+            let apps = microphone_apps();
+            STATE.with_borrow_mut(|s| {
+                if let Some((name, ignored)) = apps.get((id - 8040) as usize) {
+                    if *ignored {
+                        s.prefs.ignored.retain(|a| a != name)
+                    } else {
+                        s.prefs.ignored.push(name.clone())
+                    }
+                    if s.enabled {
+                        s.prefs.save()
+                    }
+                }
+            })
+        }
+        8004 | 8010..=8012 | 8020..=8025 | 8030 | 8031 | 10000..=11439 => {
+            STATE.with_borrow_mut(|s| {
+                match id {
+                    8004 => s.prefs.briefing = !s.prefs.briefing,
+                    8030 => s.prefs.manners = !s.prefs.manners,
+                    8031 => s.prefs.unseen = !s.prefs.unseen,
+                    8010..=8012 => s.prefs.voice = voice::VOICES[(id - 8010) as usize].into(),
+                    8020..=8025 => s.prefs.outfit = outfit::OUTFITS[(id - 8020) as usize].into(),
+                    _ => s.prefs.report_at = (id - 10000) as u32,
+                }
+                if s.enabled {
+                    s.prefs.save()
+                }
+            })
+        }
         2000..=2006 => {
-            STATE.with_borrow_mut(|s| s.hidden = false);
+            STATE.with_borrow_mut(Desktop::appear);
             idle::request((id - 2000) as usize)
         }
         3000..=4440 | 5000..=6440 => STATE.with_borrow_mut(|s| {
@@ -534,14 +887,14 @@ pub unsafe fn command(hwnd: HWND, id: i32) -> windows::core::Result<()> {
         }),
         n if n >= 1000 && (n - 1000) < ACTIONS.len() as i32 => {
             MODE.store((n - 1000) as usize, Ordering::Relaxed);
-            STATE.with_borrow_mut(|s| s.hidden = false);
+            STATE.with_borrow_mut(Desktop::appear);
             if IsWindowVisible(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             }
         }
         1..=4 => {
             MODE.store(id as usize - 1, Ordering::Relaxed);
-            STATE.with_borrow_mut(|s| s.hidden = false);
+            STATE.with_borrow_mut(Desktop::appear);
             if IsWindowVisible(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             }
@@ -570,7 +923,7 @@ pub unsafe fn command(hwnd: HWND, id: i32) -> windows::core::Result<()> {
         }
         10 => {
             let hidden = hidden();
-            STATE.with_borrow_mut(|s| s.hidden = !hidden);
+            STATE.with_borrow_mut(|s| if hidden { s.appear() } else { s.hidden = true });
             MODE.store(if hidden { 0 } else { travel::FETCH }, Ordering::Relaxed);
         }
         11 => DestroyWindow(hwnd)?,
@@ -597,7 +950,8 @@ pub unsafe fn handle(hwnd: HWND, msg: u32, l: LPARAM) -> bool {
                 WM_LBUTTONDBLCLK => {
                     let name = ACTIONS[MODE.load(Ordering::Relaxed) % ACTIONS.len()].0;
                     if hidden() || matches!(name, "Fetch" | "Sleep") {
-                        wake();
+                        STATE.with_borrow_mut(Desktop::appear);
+                        pointer::touch();
                         MODE.store(0, Ordering::Relaxed)
                     } else {
                         panel::open()
@@ -636,4 +990,8 @@ pub unsafe fn handle(hwnd: HWND, msg: u32, l: LPARAM) -> bool {
 }
 pub fn sound() -> bool {
     STATE.with_borrow(|s| s.prefs.sound)
+}
+/// He makes no noise during a call.
+pub fn audible() -> bool {
+    STATE.with_borrow(|s| s.prefs.sound && !s.aside())
 }

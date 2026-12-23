@@ -30,6 +30,7 @@ impl Mat {
         self.map(c, s, -s, c, 0., 0.)
     }
 }
+mod extras;
 mod region;
 pub struct Painter {
     fac: ID2D1Factory,
@@ -276,10 +277,12 @@ impl Painter {
         }
         front
     }
-    unsafe fn head(&self, root: Mat, p: Pose, name: &str, t: f32) {
+    unsafe fn head(&self, root: Mat, mut p: Pose, name: &str, t: f32, outfit: &str) {
+        // When it comes loose, it slides off to the right and hangs on its cable.
+        p.tilt += 0.62 * p.slip;
         let (s, c) = p.head.sin_cos();
-        let px = 7. * s;
-        let py = -370. + p.nod * 0.54 + p.bob * 0.52;
+        let px = 7. * s + 196. * p.slip;
+        let py = -370. + p.nod * 0.54 + p.bob * 0.52 - 40. * (PI * p.slip).sin() + 34. * p.slip;
         let m = root.at(px, py).rotate(p.tilt);
         let dx = 177. * p.body.cos() - px;
         let dy = -259. + p.bob * 0.28 - 0.067 * 177. * p.body.sin() - py;
@@ -421,6 +424,7 @@ impl Painter {
                 ramp(p.building, 0.48, 1.),
             )
         }
+        let _ = self.hat(m, p, outfit, t);
     }
     unsafe fn sleeve(&self, m: Mat, points: [(f32, f32); 4]) -> windows::core::Result<()> {
         let path = self.fac.CreatePathGeometry()?;
@@ -1165,7 +1169,11 @@ impl Painter {
             self.block(deck, -135., -10., 270., 160., 0xe0ac72);
             self.block(deck, -130., -3., 260., 148., 0x533926);
             let laptop = desk.map(across, rise, 0.19, 1., -3.42, -22.);
-            let tile = if name == "Coding" { 27 } else { 28 };
+            let tile = if matches!(name, "Coding" | "Focus") {
+                27
+            } else {
+                28
+            };
             self.strip(laptop, tile, 1., -156., 18.);
 
             self.block(deck, -126., 0., 252., 140., 0x302722);
@@ -1185,7 +1193,7 @@ impl Painter {
             self.block(deck, -58., 104., 116., 18., 0x393735);
             {
                 self.block(laptop, -108., -67., 216., 66., 0x0e2427);
-                if name == "Coding" {
+                if matches!(name, "Coding" | "Focus") {
                     for i in 0..5 {
                         let j = (i + (t * 4.) as i32) % 7;
                         self.block(
@@ -1228,7 +1236,7 @@ impl Painter {
         let side = p.body.sin() * p.drive;
         let item = m.at(183. * side, 0.).scale(1. - 0.64 * side.abs(), 1.);
         if (p.paper > 0.01 || p.catch_sheet > 0.01)
-            && !matches!(name, "Package" | "Mail" | "Meeting")
+            && !matches!(name, "Package" | "Mail" | "Meeting" | "Sign")
         {
             let fly = if p.catch_sheet > 0. && p.file == 0. {
                 1. - p.paper
@@ -1493,6 +1501,7 @@ impl Painter {
                 )
             }
             "Package" => self.tile(item.at(0., -199.), 38, p.paper),
+            "Sign" => self.sign(m, p, t),
             _ => {}
         }
     }
@@ -1605,6 +1614,12 @@ impl Painter {
             .at(0., -p.lift - frame.hop - 88.)
             .rotate(p.lean)
             .at(0., 88.);
+        if p.grave > 0.01 {
+            self.grave(p, frame.time)?
+        }
+        if p.cape > 0.01 {
+            self.cape(root, p, frame.time)?
+        }
         let far = if p.body.sin() > 0. { 1. } else { -1. };
         let rear = p.body.cos() < 0.;
         if rear {
@@ -1622,7 +1637,11 @@ impl Painter {
             3,
         );
         if !rear {
-            self.badge(chest, frame.badge)
+            self.badge(chest, frame.badge);
+            self.instruments(chest, frame.gauge, frame.lamps, frame.time)
+        }
+        if p.slip > 0.02 {
+            self.stowaway(root, p, frame.time)?
         }
         let overlap = p.drive.max(p.fold) > 0.5
             && p.paper == 0.
@@ -1639,7 +1658,7 @@ impl Painter {
         if let Some(q) = p.tray().filter(|q| !q.behind) {
             self.tile(root.at(q.x, q.y).rotate(q.angle), 10, 1.)
         }
-        self.head(root, p, frame.name, frame.time);
+        self.head(root, p, frame.name, frame.time, frame.outfit);
         if p.binoculars > 0.01 {
             let view = root
                 .at(7. * p.head.sin(), -370. + 0.54 * p.nod + 0.52 * p.bob)
@@ -1658,6 +1677,7 @@ impl Painter {
             }
             self.arm(root, p, -far, true);
         }
+        self.knock(root, p);
         if bug {
             self.props(root, frame)
         }

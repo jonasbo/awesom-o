@@ -58,7 +58,7 @@ pub fn pose(p: &mut Pose) {
 fn click(action: &str, double: bool) -> Option<usize> {
     let name = match action {
         "Sleep" => "Wake",
-        "Waiting" | "Warning" | "Attention" => "Idle",
+        "Waiting" | "Warning" | "Attention" | "Knock" | "Sign" => "Idle",
         _ if double => "Salute",
         _ => return None,
     };
@@ -105,6 +105,12 @@ unsafe fn finish(hwnd: HWND, cancelled: bool) {
         crate::audio::play("Land");
     } else if !cancelled && !panel::focus_waiting() {
         let action = ACTIONS[MODE.load(Ordering::Relaxed) % ACTIONS.len()].0;
+        if action != "Sleep" {
+            companion::request(companion::Request::Poke)
+        }
+        if p.double && action != "Sleep" {
+            let _ = ask::open(hwnd);
+        }
         if let Some(next) = click(action, p.double) {
             MODE.store(next, Ordering::Relaxed)
         }

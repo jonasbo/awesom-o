@@ -28,14 +28,24 @@ const FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 static MODE: AtomicUsize = AtomicUsize::new(0);
 
 mod alerts;
+mod ask;
 mod audio;
+mod briefing;
+mod bubble;
+mod companion;
 mod idle;
+mod manners;
 mod motion;
+mod outfit;
+mod outlook;
 mod paint;
+mod place;
 mod pointer;
 mod reactions;
+mod stats;
 mod travel;
 mod usage;
+mod voice;
 use reactions::ACTIONS;
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if pointer::handle(hwnd, msg, l) || desktop::handle(hwnd, msg, l) {
@@ -207,6 +217,22 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
     if !test && !bench && rx.is_some() {
         usage::start();
     }
+    let alive = !test && !bench;
+    let mut mind = companion::Companion::new(
+        hooks::utc() as u64,
+        if alive && rx.is_some() {
+            desktop::load_day()
+        } else {
+            Default::default()
+        },
+    );
+    let mut bubble = bubble::Bubble::default();
+    let mut watch = manners::Watch::default();
+    let mut unseen = None;
+    let mut outfit = "";
+    let mut clock = None;
+    let mut gauge = 0f32;
+    let focus = reactions::index("Focus").unwrap();
     let mut fatigue = 0f32;
     let mut fatigue_clock = Instant::now();
     let mut idle = idle::Idle::new();
@@ -233,7 +259,7 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
             if msg.message == WM_QUIT {
                 return Ok(());
             }
-            if !desktop::settings::dialog(&msg) && !panel::dialog(&msg) {
+            if !ask::dialog(&msg) && !desktop::settings::dialog(&msg) && !panel::dialog(&msg) {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -241,7 +267,7 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
         if smoke
             && smoke_clock.elapsed().as_millis()
                 > [
-                    500, 500, 2700, 2350, 500, 500, 500, 500, 500, 1050, 1550, 1650,
+                    500, 500, 2700, 2350, 2700, 2350, 500, 500, 500, 500, 500, 1050, 1550, 1650,
                 ][stage]
         {
             match stage {
@@ -317,15 +343,38 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
                     {
                         return Err("Restore failed".into());
                     }
+                    bubble::smoke(hwnd)?;
+                    ask::smoke(hwnd)?;
+                    saw_return = false;
+                    desktop::set_call(true);
+                }
+                4 => {
+                    // An alert does not bring him back during a call, the end of it does.
+                    if !journey.parked || IsWindowVisible(hwnd).as_bool() || !desktop::hidden() {
+                        return Err("Did not step aside for a call".into());
+                    }
+                    desktop::wake();
+                    if !desktop::hidden() {
+                        return Err("Came back during a call".into());
+                    }
+                    desktop::set_call(false);
+                }
+                5 => {
+                    let mut r = RECT::default();
+                    GetWindowRect(hwnd, &mut r)?;
+                    if !saw_return || r.left != smoke_home.left || !IsWindowVisible(hwnd).as_bool()
+                    {
+                        return Err("Did not return after a call".into());
+                    }
                     desktop::command(hwnd, 2)?;
                 }
-                4 => desktop::command(hwnd, 3)?,
-                5 => desktop::command(hwnd, 4)?,
-                6 => {
+                6 => desktop::command(hwnd, 3)?,
+                7 => desktop::command(hwnd, 4)?,
+                8 => {
                     desktop::command(hwnd, 8)?;
                     health::simulate_failure();
                 }
-                7 => {
+                9 => {
                     if !desktop::paused()
                         || ACTIONS[mode].0 != "Alarm"
                         || !health::report().contains("HTTP 503")
@@ -334,7 +383,7 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
                     }
                     excel::point_at((smoke_home.left + 120, smoke_home.top + 140));
                 }
-                8 => {
+                10 => {
                     let mut r = RECT::default();
                     GetWindowRect(hwnd, &mut r)?;
                     let scale = (smoke_home.right - smoke_home.left) as f64 / 452.;
@@ -348,13 +397,13 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
                     saw_return = false;
                     desktop::command(hwnd, 1000 + travel::RETURN as i32)?;
                 }
-                9 => {
+                11 => {
                     if mode != travel::FETCH || journey.parked {
                         return Err("Round trip skipped the departure".into());
                     }
                     desktop::command(hwnd, 3)?;
                 }
-                10 => {
+                12 => {
                     if mode != travel::RETURN || !saw_return || journey.parked {
                         return Err("Interrupted trip missed the return".into());
                     }
@@ -373,10 +422,16 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
             smoke_clock = Instant::now();
         }
         let mut wake_after = u32::MAX;
-        if rx.is_some() || excel::connected() || previous_notice.is_some() {
+        if alive || rx.is_some() || excel::connected() || previous_notice.is_some() {
             let now = start.elapsed().as_millis() as u64;
             let mut changed = false;
             for event in rx.iter().flat_map(|r| r.try_iter()).take(256) {
+                if event.kind == "Limits" {
+                    if let Some(limits) = event.limits {
+                        usage::set(&event.source, limits)
+                    }
+                    continue;
+                }
                 if matches!(event.kind.as_str(), "Signal" | "Calendar") {
                     notices.receive(
                         event,
@@ -389,6 +444,32 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
                 }
                 board.accept(event, now);
                 changed = true;
+            }
+            let mut taste = desktop::taste();
+            // Without the agents another companion runs, which does this.
+            taste.briefing &= rx.is_some();
+            if alive {
+                // Requests from clicks and the menu come at once, all else a few times a second.
+                let due = clock.is_none_or(|at| now >= at) || changed || companion::requested();
+                if due {
+                    clock = Some(now + 200);
+                    desktop::watch_calls(&mut watch, now);
+                    let moment = companion::Moment::read(now);
+                    mind.agenda = notices
+                        .starts(desktop::accepts)
+                        .into_iter()
+                        .filter_map(|t| desktop::minutes_today(hooks::unix(t)))
+                        .collect();
+                    outfit = desktop::outfit(&moment.date);
+                    mind.tick(&moment, &taste, &mut board);
+                    if rx.is_some() {
+                        if let Some(day) = mind.unsaved() {
+                            desktop::save_day(day)
+                        }
+                    }
+                }
+            } else {
+                board.news.clear()
             }
             let top = board.top(now);
             if !test && desktop::accepts("Windows") && alerts::battery() {
@@ -406,6 +487,7 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
             if let Some(list) = incidents {
                 desktop::settings::update();
                 if !list.is_empty() {
+                    mind.alert("Alarm", &list.join(", "), 0, &taste, now);
                     notices.enqueue("Alarm", "Health", now);
                     if !test && desktop::alerts() {
                         desktop::notify(
@@ -421,19 +503,27 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
                 now,
                 desktop::paused(),
                 pointer::held(),
-                top.map(|s| s.priority),
+                top.map(|s| s.rank()),
             );
             let new_notice = notice.is_some() && notice != previous_notice;
             if new_notice {
-                desktop::wake()
+                desktop::wake();
+                if let Some(n) = notice.filter(|n| alive && n.action != "Alarm") {
+                    mind.alert(n.action, "", desktop::lead(), &taste, now)
+                }
             }
-            let active = notice.map(|n| n.action).or_else(|| {
-                top.filter(|_| !desktop::paused())
-                    .map(|s| match s.animation(now) {
-                        "Passed" if !desktop::celebrate() => "Success",
-                        a => a,
-                    })
+            let agent = top.filter(|_| !desktop::paused());
+            let urgent = agent.is_some_and(|s| s.rank() >= 80);
+            let show = mind.show().filter(|_| !urgent && notice.is_none());
+            let active = notice.map(|n| n.action).or(show).or_else(|| {
+                agent.map(|s| match s.animation(now) {
+                    "Passed" if !desktop::celebrate() => "Success",
+                    "Waiting" if mind.impatience() == 2 => "Knock",
+                    "Waiting" if mind.impatience() == 3 => "Sign",
+                    a => a,
+                })
             });
+            wake_after = wake_after.min(mind.wake_after(now));
             if let Some(current) = top {
                 wake_after = wake_after.min(current.wake_after(now));
                 if changed && !desktop::paused() {
@@ -455,8 +545,9 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
                 })
                 .unwrap_or_default();
             let defer = notice.is_none()
+                && show.is_none()
                 && previous_notice.is_none()
-                && top.is_some_and(|s| s.priority < 65)
+                && top.is_some_and(|s| s.rank() < 65)
                 && now < switch_at
                 && source == agent_source;
             if !pointer::held() && !defer {
@@ -494,6 +585,9 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
         } else {
             MODE.load(Ordering::Relaxed) % ACTIONS.len()
         };
+        if requested == 0 && mind.focusing() {
+            requested = focus
+        }
         if !test && !bench && !desktop::hidden() {
             requested = idle.timeout(requested, previous_agent.is_some() && !desktop::paused())
         }
@@ -507,6 +601,7 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
             (epoch.elapsed().as_secs_f32() - delay).max(0.),
         )?
         else {
+            bubble.hide();
             renderer = None;
             let _ = MsgWaitForMultipleObjectsEx(
                 None,
@@ -522,6 +617,7 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
             continue;
         };
         fit_surface()?;
+        desktop::veil(hwnd, &mut unseen);
         excel::position(hwnd, next)?;
         if renderer.is_none() {
             renderer = Some(paint::Painter::new(&back.cast()?)?)
@@ -539,6 +635,11 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
             last = None;
         }
         let elapsed = epoch.elapsed();
+        // Words are extra: without them he still does his work.
+        let words = mind
+            .words()
+            .filter(|_| !matches!(clip.0, "Fetch" | "Return" | "Peek"));
+        let _ = bubble.update(hwnd, words, !outfit.is_empty());
         if clip.2 > 0. && elapsed.as_secs_f32() >= clip.2 + delay {
             MODE.store(0, Ordering::Relaxed);
             continue;
@@ -577,7 +678,7 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
             frame.time = animation_time;
             journey.position(hwnd, &mut frame, requested)?;
             if !test && !bench {
-                if desktop::sound() {
+                if desktop::audible() {
                     if let Some(odd) = frame.step {
                         audio::play(if odd { "StepOdd" } else { "StepEven" })
                     }
@@ -585,7 +686,12 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
                         audio::play("Contact")
                     }
                 }
-                frame.badge = badges.current(&agent_source, start.elapsed().as_millis() as u64)
+                frame.badge = badges.current(&agent_source, start.elapsed().as_millis() as u64);
+                let used = usage::top().map_or(0., |l| l.1 as f32 / 100.);
+                gauge += (used - gauge) * 0.06;
+                frame.gauge = gauge;
+                frame.lamps = board.lamps();
+                frame.outfit = outfit;
             }
             painter.draw(&frame)?;
             if smoke && mode < 4 && last.is_none() && std::env::args().any(|a| a == "--capture") {
@@ -604,6 +710,60 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
                             paint::capture(painter, &dev, &ctx, &back, 200 + i / 11)?;
                         }
                     }
+                    for (i, name) in outfit::OUTFITS.iter().skip(2).enumerate() {
+                        let mut dressed =
+                            motion::Rig::default().sample(0, 1., motion::target(0, 1.));
+                        dressed.outfit = name;
+                        dressed.gauge = [0., 0.42, 0.8, 1.][i];
+                        dressed.lamps = [
+                            [false; 3],
+                            [true, false, false],
+                            [false, true, false],
+                            [false, false, true],
+                        ][i];
+                        painter.draw(&dressed)?;
+                        paint::capture(painter, &dev, &ctx, &back, 500 + i)?;
+                    }
+                    let mut random = voice::Random::new(5);
+                    let mut lines: Vec<_> = [
+                        voice::Topic::Waiting(true, 0),
+                        voice::Topic::TestsPassed,
+                        voice::Topic::Nag,
+                    ]
+                    .iter()
+                    .map(|t| voice::line("Robot", *t, "Claude", "meritax", &mut random))
+                    .collect();
+                    lines.push(voice::pitch(&mut random));
+                    let day = stats::Day {
+                        turns: 12,
+                        passed: 8,
+                        failed: 3,
+                        waits: 4,
+                        waited_seconds: 840,
+                        focus_minutes: 50,
+                        ..Default::default()
+                    };
+                    lines.push(day.report(true));
+                    let facts = briefing::Facts {
+                        meetings: Some(vec![
+                            (570, "Stand-up".into()),
+                            (660, "Design review of the new page".into()),
+                        ]),
+                        pulls: Some(briefing::Pulls {
+                            mine: vec![("awesom-o".into(), 2, "Speech, shows and a report".into())],
+                            count: 1,
+                            reviews: 2,
+                        }),
+                    };
+                    let left = stats::Left {
+                        source: "Claude".into(),
+                        project: "meritax".into(),
+                        state: stats::State::Asked,
+                        ..Default::default()
+                    };
+                    lines.extend(briefing::text(&facts, &[left], true, false));
+                    let lines: Vec<_> = lines.iter().map(String::as_str).collect();
+                    bubble::capture(&lines)?;
                     for id in 0..idle::GESTURES.len() {
                         let mut p = motion::target(0, 1.);
                         idle::gesture(&mut p, id, if id == 6 { 2.1 } else { 1. });
@@ -611,7 +771,10 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
                         painter.draw(&still)?;
                         paint::capture(painter, &dev, &ctx, &back, 100 + id)?;
                     }
-                    for (id, a) in ACTIONS.iter().enumerate().take(travel::FETCH).skip(4) {
+                    for (id, a) in ACTIONS.iter().enumerate().skip(4) {
+                        if matches!(id, travel::FETCH | travel::RETURN) {
+                            continue;
+                        }
                         let t = match a.0 {
                             "Peek" => 0.35,
                             "Celebrating" => 0.48,
@@ -625,6 +788,9 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
                             "Waiting" => 6.5,
                             "Catch" => 1.55,
                             "Clap" => 1.27,
+                            "Knock" => 0.42,
+                            "Slip" => 1.3,
+                            "Hero" | "Funeral" => 2.6,
                             _ => 1.3,
                         };
                         if a.0 == "Building" {
@@ -759,6 +925,10 @@ fn main() {
                 std::process::exit(1)
             }
         }
+        return;
+    }
+    if args.get(1).is_some_and(|s| s == "--statusline") {
+        hooks::status_line(args.iter().any(|a| a == "--test"));
         return;
     }
     if args.get(1).is_some_and(|s| s == "--hook") {

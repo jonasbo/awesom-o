@@ -18,6 +18,14 @@ use windows_sys::Win32::{
 pub struct Event {
     #[serde(default)]
     pub starts: Option<Vec<i64>>,
+    /// Percent used and the reset in Unix seconds, for the 5-hour and the weekly limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<[(f64, u64); 2]>,
+    /// The terminal window and the parent processes of the agent.
+    #[serde(default)]
+    pub window: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pids: Vec<u32>,
     pub source: String,
     #[serde(default, deserialize_with = "nullable")]
     pub session: String,
@@ -155,6 +163,12 @@ pub fn normalize(source: &str, input: &[u8], stamp: i64) -> Option<Event> {
                 } else {
                     kind = "PostToolUseFailure"
                 }
+            } else if source == "Claude"
+                && r["interrupted"] == false
+                && r["backgroundTaskId"].is_null()
+            {
+                // Claude Code reports a failed command as another event, without an exit code.
+                activity = "Passed"
             }
             let error = field("is_error", "isError");
             if error == true
@@ -178,7 +192,6 @@ pub fn normalize(source: &str, input: &[u8], stamp: i64) -> Option<Event> {
         .take(45)
         .collect();
     Some(Event {
-        starts: None,
         source: source.into(),
         session: id(text("session_id")),
         project,
@@ -188,6 +201,7 @@ pub fn normalize(source: &str, input: &[u8], stamp: i64) -> Option<Event> {
         turn: id(text("turn_id")),
         child: id(text("agent_id")),
         stamp,
+        ..Default::default()
     })
 }
 fn wide(s: &str) -> Vec<u16> {
@@ -260,6 +274,10 @@ pub fn utc() -> i64 {
         + 621355968000000000;
     ticks as i64
 }
+/// .NET ticks to Unix seconds.
+pub fn unix(ticks: i64) -> u64 {
+    ((ticks - 621355968000000000) / 10_000_000).max(0) as u64
+}
 pub fn signal(event: Event, test: bool) -> crate::Fallible<()> {
     let (name, _) = identity(test).ok_or_else(io::Error::last_os_error)?;
     let data = serde_json::to_vec(&event)?;
@@ -272,11 +290,22 @@ pub fn signal(event: Event, test: bool) -> crate::Fallible<()> {
 }
 pub fn observe(source: &str, test: bool) {
     let ticks = utc();
+    if source == "Codex" {
+        let _ = std::io::stdout().write_all(b"{}");
+        let _ = std::io::stdout().flush();
+    }
     let mut input = Vec::new();
     let mut stdin = std::io::stdin().lock();
     if stdin.by_ref().take(8388609).read_to_end(&mut input).is_ok() && input.len() <= 8388608 {
         if let Some((name, _)) = identity(test) {
-            if let Some(event) = normalize(source, &input, ticks as i64) {
+            if let Some(mut event) = normalize(source, &input, ticks as i64) {
+                if matches!(
+                    event.kind.as_str(),
+                    "SessionStart" | "UserPromptSubmit" | "PermissionRequest" | "Input" | "Stop"
+                ) || event.activity == "Input"
+                {
+                    (event.window, event.pids) = crate::place::locate()
+                }
                 if let Ok(data) = serde_json::to_vec(&event) {
                     let worker = std::thread::spawn(move || send(&name, &data));
                     let end = Instant::now() + Duration::from_millis(265);
@@ -289,9 +318,43 @@ pub fn observe(source: &str, test: bool) {
     } else {
         let _ = std::io::copy(&mut stdin, &mut std::io::sink());
     }
-    if source == "Codex" {
-        let _ = std::io::stdout().write_all(b"{}");
+}
+/// The status line of Claude Code. Its input has the usage limits, which no hook receives.
+pub fn status_line(test: bool) {
+    let mut input = Vec::new();
+    let stdin = std::io::stdin().lock();
+    if stdin.take(1048576).read_to_end(&mut input).is_err() {
+        return;
     }
+    let Some(limits) = serde_json::from_slice(&input).ok().and_then(|v| limits(&v)) else {
+        return;
+    };
+    let text: Vec<_> = [("5h", limits[0]), ("week", limits[1])]
+        .iter()
+        .filter(|(_, l)| l.1 > 0)
+        .map(|(name, l)| format!("{name} {:.0}%", l.0))
+        .collect();
+    println!("{}", text.join(" · "));
+    let _ = signal(
+        Event {
+            source: "Claude".into(),
+            kind: "Limits".into(),
+            limits: Some(limits),
+            stamp: utc(),
+            ..Default::default()
+        },
+        test,
+    );
+}
+fn limits(v: &serde_json::Value) -> Option<[(f64, u64); 2]> {
+    let all = ["five_hour", "seven_day"].map(|name| {
+        let w = &v["rate_limits"][name];
+        w["used_percentage"]
+            .as_f64()
+            .zip(w["resets_at"].as_u64())
+            .unwrap_or_default()
+    });
+    all.iter().any(|l| l.1 > 0).then_some(all)
 }
 
 use std::{
@@ -434,6 +497,22 @@ mod tests {
         assert!(normalize("Other", input, 1).is_none());
     }
     #[test]
+    fn claude_limits_and_test_results() {
+        let v = serde_json::json!({"rate_limits":{"five_hour":{"used_percentage":42.5,"resets_at":100}}});
+        assert_eq!(limits(&v), Some([(42.5, 100), (0., 0)]));
+        assert_eq!(limits(&serde_json::json!({})), None);
+        let activity = |source: &str, response: &str| {
+            let input = format!(
+                r#"{{"hook_event_name":"PostToolUse","session_id":"a","cwd":"C:\\a","tool_response":{response}}}"#
+            );
+            normalize(source, input.as_bytes(), 1).unwrap().activity
+        };
+        assert_eq!(activity("Claude", r#"{"interrupted":false}"#), "Passed");
+        assert_eq!(activity("Claude", r#"{"interrupted":true}"#), "");
+        assert_eq!(activity("Claude", r#"{"filePath":"a"}"#), "");
+        assert_eq!(activity("Codex", r#"{"interrupted":false}"#), "");
+    }
+    #[test]
     fn round_trip() {
         let (name, sid) = identity(true).unwrap();
         let name = format!("{name}.{}", std::process::id());
@@ -502,6 +581,23 @@ fn standalone_commands() {
             assert_eq!(e.activity, "Commit")
         }
     }
+    {
+        let mut line = Command::new(&rust)
+            .args(["--statusline", "--test"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = br#"{"rate_limits":{"five_hour":{"used_percentage":42.4,"resets_at":100},"seven_day":{"used_percentage":18,"resets_at":200}}}"#;
+        line.stdin.take().unwrap().write_all(input).unwrap();
+        let out = line.wait_with_output().unwrap();
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap().trim(),
+            "5h 42% · week 18%"
+        );
+        let e = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(e.limits, Some([(42.4, 100), (18., 200)]));
+    }
     for source in ["Codex", "Claude"] {
         for (kind, tool, cmd) in [
             ("PreToolUse", "exec_command", "cargo test"),
@@ -534,6 +630,12 @@ fn standalone_commands() {
                 );
                 let event = rx.recv_timeout(Duration::from_secs(3)).unwrap();
                 assert!(event.stamp > 0);
+                assert_eq!(
+                    event.pids.contains(&std::process::id()),
+                    matches!(kind, "PermissionRequest" | "Stop"),
+                    "{kind} {:?}",
+                    event.pids
+                );
                 assert_eq!(event.source, source);
                 assert_eq!(
                     event.kind,

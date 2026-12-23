@@ -123,6 +123,11 @@ impl Mix {
                 self.tone(Metal, if odd { 890. } else { 1130. }, 0., 0.048, 0., 0.072);
                 self.tone(Boop, if odd { 152. } else { 170. }, 77., 0.052, 0., 0.043)
             }
+            "Knock" => {
+                for t in [0.98, 1.3, 1.62] {
+                    self.tone(Boop, 190., 120., 0.07, t, 0.08)
+                }
+            }
             _ => {}
         }
         let notes: &[u16] = match name {
@@ -151,6 +156,10 @@ impl Mix {
             "Typing" => &[168, 210, 157],
             "Catch" => &[320, 208],
             "Salute" => &[750, 891],
+            "Funeral" => &[220, 220, 220, 175],
+            "Hero" => &[523, 659, 784, 1046],
+            "Slip" => &[880, 620, 410],
+            "Sign" => &[620, 370],
             _ => &[],
         };
         for (i, &note) in notes.iter().enumerate() {
@@ -272,7 +281,7 @@ unsafe fn stream(rx: &Receiver<&'static str>, mix: &mut Mix) -> bool {
 }
 pub fn play(name: &'static str) {
     static TX: OnceLock<SyncSender<&'static str>> = OnceLock::new();
-    if !crate::desktop::sound() {
+    if !crate::desktop::audible() {
         if let Some(tx) = TX.get() {
             let _ = tx.try_send("Mute");
         }
@@ -303,8 +312,9 @@ mod tests {
         // Captured from companion.js by recording mechanism calls for each state.
         type Score = std::collections::BTreeMap<String, Vec<(String, f32, f32, f32, f32, f32)>>;
         let score: Score = serde_json::from_str(include_str!("audio.json")).unwrap();
-        assert_eq!(score.len() + 1, crate::ACTIONS.len());
-        for action in crate::ACTIONS {
+        // The shows after Return are not in the original.
+        assert_eq!(score.len(), crate::travel::RETURN);
+        for action in &crate::ACTIONS[..=crate::travel::RETURN] {
             let name = action.0;
             let mut mix = Mix::default();
             mix.cue(name);

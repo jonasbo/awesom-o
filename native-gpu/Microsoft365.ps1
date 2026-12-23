@@ -74,7 +74,9 @@ try{
         $now=[datetime]::UtcNow
         foreach($key in @($seen.Keys)){if($key -ne 'Activity' -and $seen[$key] -lt $now.AddHours(-2)){$seen.Remove($key)}}
         $from=$now.ToString('yyyy-MM-ddTHH:mm:ssZ')
-        $to=$now.AddMinutes(120).AddSeconds($IntervalSeconds).ToString('yyyy-MM-ddTHH:mm:ssZ')
+        # The rest of the day for the morning briefing, and at least two hours for the reminders.
+        $until=@($now.AddMinutes(120).AddSeconds($IntervalSeconds),[datetime]::Today.AddDays(1).ToUniversalTime())|Sort-Object|Select-Object -Last 1
+        $to=$until.ToString('yyyy-MM-ddTHH:mm:ssZ')
         $after=$last.ToString('yyyy-MM-ddTHH:mm:ssZ')
         $queries=[ordered]@{}
         if($Calendar -or $Meetings){$queries.Calendar="calendarView?startDateTime=$from&endDateTime=$to&`$select=start,isCancelled,isAllDay,onlineMeetingProvider&`$top=100"}

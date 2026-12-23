@@ -225,9 +225,59 @@ impl Settings {
             |h| matches!(self.owned(h), Some(native) if native || enable),
         )
     }
+    fn status_command(&self) -> Fallible<String> {
+        let path = self
+            .exe
+            .to_str()
+            .ok_or("Invalid executable path")?
+            .trim_start_matches(r"\\?\")
+            .replace('\\', "/");
+        // Claude Code runs this in Git Bash or PowerShell, which quote in different ways.
+        if !regex::Regex::new(r"^[A-Za-z]:/[\w./-]+$")?.is_match(&path) {
+            return Err("Claude limits need AWESOM-O in a folder without spaces".into());
+        }
+        Ok(format!("{path} --statusline"))
+    }
+    /// Whether Claude Code reports its limits to this executable.
+    pub fn reads_limits(&self) -> bool {
+        self.load()
+            .ok()
+            .zip(self.status_command().ok())
+            .is_some_and(|((_, doc), own)| doc["statusLine"]["command"] == json!(own))
+    }
+    /// Adds or removes the status line. One that the user made stays.
+    pub fn read_limits(&self, enable: bool) -> Fallible<()> {
+        let (original, mut doc) = self.load()?;
+        let ours = doc["statusLine"]["command"]
+            .as_str()
+            .is_some_and(|c| c.contains("awesomo-") && c.ends_with(" --statusline"));
+        if enable {
+            let command = self.status_command()?;
+            if !doc["statusLine"].is_null() && !ours {
+                return Err(format!(
+                    "You already have a Claude Code status line, and AWESOM-O left it alone. To move his gauge, let your script pass its input to:\n\n{command}"
+                )
+                .into());
+            }
+            doc["statusLine"] = json!({"type":"command","command":command});
+        } else if ours {
+            doc.as_object_mut().unwrap().remove("statusLine");
+        } else {
+            return Ok(());
+        }
+        let mut bytes = serde_json::to_vec_pretty(&doc)?;
+        bytes.push(b'\n');
+        if original.as_deref() == Some(&bytes) {
+            return Ok(());
+        }
+        replace(&self.path, original.as_deref(), &bytes)
+    }
     /// Removes the hooks that run this very executable, for the uninstaller. Those of another
     /// copy stay.
     pub fn forget(&self) -> Fallible<()> {
+        if self.source == "Claude" && self.reads_limits() {
+            self.read_limits(false)?
+        }
         let own = self.command("")?["command"].clone();
         let own = own.as_str().unwrap_or_default();
         self.edit(false, |h| {
@@ -363,6 +413,35 @@ pub fn cli(source: &str, action: &str) -> Fallible<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn status_line_respects_yours() -> Fallible<()> {
+        let dir = env::temp_dir().join(format!("awesomo-line-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let mut s = Settings {
+            path: dir.join("settings.json"),
+            exe: PathBuf::from(r"C:\Apps\awesomo-native.exe"),
+            source: "Claude".into(),
+        };
+        fs::write(&s.path, r#"{"model":"opus"}"#)?;
+        s.read_limits(true)?;
+        assert!(s.reads_limits());
+        assert_eq!(
+            s.load()?.1["statusLine"]["command"],
+            "C:/Apps/awesomo-native.exe --statusline"
+        );
+        s.forget()?;
+        assert_eq!(s.load()?.1, json!({"model":"opus"}));
+        let yours = r#"{"statusLine":{"type":"command","command":"mine.sh"}}"#;
+        fs::write(&s.path, yours)?;
+        assert!(s.read_limits(true).is_err());
+        s.read_limits(false)?;
+        assert_eq!(fs::read_to_string(&s.path)?, yours);
+        fs::write(&s.path, "{}")?;
+        s.exe = PathBuf::from(r"C:\My Apps\awesomo-native.exe");
+        assert!(s.read_limits(true).is_err());
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
     #[test]
     fn safe_install_remove() -> Fallible<()> {
         let dir = env::current_dir()?.join("target").join(format!(
