@@ -100,7 +100,12 @@ pose!(
     balance,
     doodle,
     wipe,
-    sweep
+    sweep,
+    slip,
+    cape,
+    sign,
+    grave,
+    tap
 );
 #[derive(Copy, Clone)]
 pub struct Tray {
@@ -288,6 +293,10 @@ pub struct Foot {
 }
 pub struct Frame {
     pub badge: &'static str,
+    pub outfit: &'static str,
+    /// The used part of an agent limit, from 0 to 1.
+    pub gauge: f32,
+    pub lamps: [bool; 3],
     pub dust: Option<(f32, f32, bool)>,
     pub clip: Option<(f32, f32)>,
     pub name: &'static str,
@@ -477,6 +486,9 @@ impl Rig {
         p.lean = lean;
         Frame {
             badge: "",
+            outfit: "",
+            gauge: 0.,
+            lamps: [false; 3],
             dust: None,
             clip: None,
             name: crate::ACTIONS[mode].0,

@@ -2,34 +2,53 @@ use serde_json::Value;
 use std::{
     fs,
     io::{Read, Seek, SeekFrom},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::Mutex,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-static UNTIL: AtomicU64 = AtomicU64::new(0);
+/// Percent used and the reset in Unix seconds, for the 5-hour and the weekly limit.
+pub type Limits = [(f64, u64); 2];
+pub const AGENTS: [&str; 2] = ["Codex", "Claude"];
+static LIMITS: Mutex<[Limits; 2]> = Mutex::new([[(0., 0); 2]; 2]);
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
 }
-fn exhausted_until(limits: &Value) -> u64 {
-    ["primary", "secondary"]
-        .iter()
-        .filter_map(|&key| {
-            let w = &limits[key];
-            if matches!(w["window_minutes"].as_u64(), Some(300 | 10080))
-                && w["used_percent"].as_f64()? >= 95.
-            {
-                w["resets_at"].as_u64()
-            } else {
-                None
-            }
-        })
-        .max()
-        .unwrap_or(0)
+fn windows(limits: &Value) -> Limits {
+    let mut found = Limits::default();
+    for key in ["primary", "secondary"] {
+        let w = &limits[key];
+        let slot = match w["window_minutes"].as_u64() {
+            Some(300) => 0,
+            Some(10080) => 1,
+            _ => continue,
+        };
+        if let Some(limit) = w["used_percent"].as_f64().zip(w["resets_at"].as_u64()) {
+            found[slot] = limit
+        }
+    }
+    found
 }
-fn snapshot(bytes: &[u8]) -> Option<u64> {
+pub fn set(agent: &str, limits: Limits) {
+    if let Some(i) = AGENTS.iter().position(|a| *a == agent) {
+        LIMITS.lock().unwrap()[i] = limits
+    }
+}
+/// The fullest limit that has not been reset yet: the agent, percent used and the reset.
+fn fullest(all: &[Limits; 2], now: u64) -> Option<(&'static str, f64, u64)> {
+    AGENTS
+        .iter()
+        .zip(all)
+        .flat_map(|(agent, limits)| limits.iter().map(|l| (*agent, l.0, l.1)))
+        .filter(|l| l.2 > now)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+}
+pub fn top() -> Option<(&'static str, f64, u64)> {
+    fullest(&LIMITS.lock().unwrap(), now())
+}
+fn snapshot(bytes: &[u8]) -> Option<Limits> {
     for line in bytes.rsplit(|&b| b == b'\n') {
         if !line.windows(13).any(|s| s == b"\"rate_limits\"") {
             continue;
@@ -46,7 +65,7 @@ fn snapshot(bytes: &[u8]) -> Option<u64> {
             && limits["limit_id"] == "codex"
             && (limits["primary"].is_object() || limits["secondary"].is_object())
         {
-            return Some(exhausted_until(limits));
+            return Some(windows(limits));
         }
     }
     None
@@ -100,8 +119,8 @@ pub fn start() {
                     }
                     let mut buf = Vec::new();
                     if f.take(524288).read_to_end(&mut buf).is_ok() {
-                        if let Some(end) = snapshot(&buf) {
-                            UNTIL.store(end, Ordering::Relaxed);
+                        if let Some(limits) = snapshot(&buf) {
+                            set("Codex", limits);
                             break;
                         }
                     }
@@ -112,7 +131,7 @@ pub fn start() {
     });
 }
 pub fn low() -> bool {
-    UNTIL.load(Ordering::Relaxed) > now()
+    top().is_some_and(|l| l.1 >= 95.)
 }
 pub fn fatigue(p: &mut crate::motion::Pose, t: f32, amount: f32) {
     let droop = 0.5 + 0.5 * (t * 2.2).sin();
@@ -124,14 +143,13 @@ pub fn fatigue(p: &mut crate::motion::Pose, t: f32, amount: f32) {
     p.bob += amount * 5. * droop;
 }
 #[test]
-fn either_limit_triggers_and_recovers() {
-    for (a, b, end) in [
-        (94., 94., 0),
-        (95., 70., 100),
-        (2., 99., 200),
-        (100., 100., 200),
-    ] {
-        let row = serde_json::json!({"payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"window_minutes":300,"used_percent":a,"resets_at":100},"secondary":{"window_minutes":10080,"used_percent":b,"resets_at":200}}}});
-        assert_eq!(snapshot(row.to_string().as_bytes()), Some(end));
-    }
+fn the_fullest_limit_counts_until_its_reset() {
+    let row = serde_json::json!({"payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"window_minutes":300,"used_percent":95.0,"resets_at":100},"secondary":{"window_minutes":10080,"used_percent":70.0,"resets_at":200}}}});
+    let codex = snapshot(row.to_string().as_bytes()).unwrap();
+    assert_eq!(codex, [(95., 100), (70., 200)]);
+    let all = [codex, [(80., 150), (0., 0)]];
+    assert_eq!(fullest(&all, 50), Some(("Codex", 95., 100)));
+    assert_eq!(fullest(&all, 100), Some(("Claude", 80., 150)));
+    assert_eq!(fullest(&all, 150), Some(("Codex", 70., 200)));
+    assert_eq!(fullest(&all, 200), None);
 }

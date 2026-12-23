@@ -24,6 +24,10 @@ struct Preferences {
     sleep_minutes: u64,
     hide_minutes: u64,
     position: Option<(i32, i32)>,
+    voice: String,
+    outfit: String,
+    /// Minutes since midnight, or 0 for no daily report.
+    report_at: u32,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -44,6 +48,9 @@ impl Default for Preferences {
             sleep_minutes: 0,
             hide_minutes: 15,
             position: None,
+            voice: voice::VOICES[0].into(),
+            outfit: outfit::OUTFITS[0].into(),
+            report_at: 1020,
         }
     }
 }
@@ -74,6 +81,7 @@ impl Preferences {
         p.size = p.size.clamp(100, 200);
         p.sleep_minutes = p.sleep_minutes.min(1440);
         p.hide_minutes = p.hide_minutes.min(1440);
+        p.report_at = p.report_at.min(1439);
         p
     }
     fn persist(&self) -> Fallible<()> {
@@ -177,6 +185,67 @@ pub fn wake() {
 }
 pub fn auto_hide() {
     STATE.with_borrow_mut(|s| s.hidden = true)
+}
+pub fn on_top() -> bool {
+    STATE.with_borrow(|s| s.prefs.on_top)
+}
+pub fn taste() -> companion::Taste {
+    STATE.with_borrow(|s| companion::Taste {
+        voice: s.prefs.voice.clone(),
+        quiet: s.prefs.quiet,
+        celebrate: s.prefs.celebrate,
+        paused: s.paused,
+        report: Some(s.prefs.report_at).filter(|m| *m > 0),
+    })
+}
+pub fn outfit(date: &str) -> &'static str {
+    let mut parts = date.split('-').filter_map(|n| n.parse().ok());
+    let mut next = || parts.next().unwrap_or(0);
+    let (year, month, day) = (next(), next(), next());
+    STATE.with_borrow(|s| outfit::wear(&s.prefs.outfit, year, month, day))
+}
+/// Today's counts. Another day's are of no use.
+pub fn load_day() -> stats::Day {
+    folder()
+        .and_then(|dir| fs::read(dir.join("today.json")).ok())
+        .and_then(|data| serde_json::from_slice(&data).ok())
+        .unwrap_or_default()
+}
+pub fn save_day(day: &stats::Day) {
+    if let Some(dir) = folder() {
+        let _ = fs::create_dir_all(&dir);
+        let _ = fs::write(
+            dir.join("today.json"),
+            serde_json::to_vec(day).unwrap_or_default(),
+        );
+    }
+}
+/// "at 14:20" today, or the date.
+pub fn local_time(unix: u64) -> String {
+    use windows::Win32::System::{SystemInformation::GetLocalTime, Time::*};
+    let ticks = (unix + 11_644_473_600) * 10_000_000;
+    let file = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    let ok = unsafe {
+        FileTimeToSystemTime(&file, &mut utc).is_ok()
+            && SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).is_ok()
+    };
+    if !ok {
+        return "later".into();
+    }
+    let today = unsafe { GetLocalTime() };
+    if (local.wYear, local.wMonth, local.wDay) == (today.wYear, today.wMonth, today.wDay) {
+        format!("at {:02}:{:02}", local.wHour, local.wMinute)
+    } else {
+        format!(
+            "on {:02}/{:02} at {:02}:{:02}",
+            local.wDay, local.wMonth, local.wHour, local.wMinute
+        )
+    }
 }
 pub fn quiet() -> bool {
     STATE.with_borrow(|s| s.prefs.quiet)
@@ -352,6 +421,111 @@ pub unsafe fn save_position(hwnd: HWND) {
         })
     }
 }
+const REPORTS: [u32; 7] = [0, 960, 990, 1020, 1050, 1080, 1200];
+const TIMERS: [u32; 4] = [15, 25, 50, 90];
+unsafe fn companion_menu(m: HMENU) -> windows::core::Result<()> {
+    let group = |label: &str| -> windows::core::Result<HMENU> {
+        let sub = CreatePopupMenu()?;
+        AppendMenuW(m, MF_POPUP, sub.0 as usize, &HSTRING::from(label))?;
+        Ok(sub)
+    };
+    let add = |sub: HMENU, id: usize, label: &str, checked: bool| {
+        AppendMenuW(
+            sub,
+            if checked { MF_CHECKED } else { MF_STRING },
+            id,
+            &HSTRING::from(label),
+        )
+    };
+    let (voice, outfit, report) = STATE.with_borrow(|s| {
+        (
+            s.prefs.voice.clone(),
+            s.prefs.outfit.clone(),
+            s.prefs.report_at,
+        )
+    });
+    AppendMenuW(m, MF_SEPARATOR, 0, None)?;
+    let left = companion::focus_left();
+    let sub = group(&match left {
+        Some(minutes) => format!("Focus timer ({minutes} min left)"),
+        None => "Focus timer".into(),
+    })?;
+    for minutes in TIMERS {
+        add(
+            sub,
+            8100 + minutes as usize,
+            &format!("{minutes} min"),
+            false,
+        )?;
+    }
+    if left.is_some() {
+        add(sub, 8100, "Stop", false)?;
+    }
+    let sub = group("Daily report")?;
+    add(sub, 8000, "Show today", false)?;
+    AppendMenuW(sub, MF_SEPARATOR, 0, None)?;
+    let mut times = REPORTS.to_vec();
+    if !times.contains(&report) {
+        times.push(report)
+    }
+    for at in times {
+        let label = if at == 0 {
+            "Off".into()
+        } else {
+            format!("At {:02}:{:02}", at / 60, at % 60)
+        };
+        add(sub, 10000 + at as usize, &label, at == report)?;
+    }
+    let sub = group("Voice")?;
+    for (i, name) in voice::VOICES.iter().enumerate() {
+        add(sub, 8010 + i, name, *name == voice)?;
+    }
+    let sub = group("Outfit")?;
+    for (i, name) in outfit::OUTFITS.iter().enumerate() {
+        add(sub, 8020 + i, name, *name == outfit)?;
+    }
+    add(m, 8001, "Pitch a movie", false)?;
+    let claude = setup::Settings::user("Claude");
+    add(
+        m,
+        8002,
+        "Show Claude limits on his gauge",
+        claude.is_ok_and(|s| s.reads_limits()),
+    )
+}
+/// Asks before it changes the settings of Claude Code.
+unsafe fn claude_limits(hwnd: HWND) {
+    let result = setup::Settings::user("Claude").and_then(|s| {
+        let enable = !s.reads_limits();
+        let note = format!(
+            "{}\n\n{}\n\nThe file is backed up before changes.",
+            if enable {
+                "Add a status line to Claude Code? It shows your 5-hour and weekly limit, and passes them to AWESOM-O. It appears in the terminal, for Claude subscriptions."
+            } else {
+                "Remove the AWESOM-O status line from Claude Code?"
+            },
+            s.path.display()
+        );
+        if MessageBoxW(
+            hwnd,
+            &HSTRING::from(note),
+            w!("AWESOM-O 3000"),
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+        ) == IDYES
+        {
+            s.read_limits(enable)?
+        }
+        Ok(())
+    });
+    if let Err(e) = result {
+        MessageBoxW(
+            hwnd,
+            &HSTRING::from(e.to_string()),
+            w!("AWESOM-O 3000"),
+            MB_ICONWARNING,
+        );
+    }
+}
 unsafe fn menu(hwnd: HWND) -> windows::core::Result<()> {
     let m = CreatePopupMenu()?;
     let (top, quiet, sound, size, hidden, paused, status) = STATE.with_borrow(|s| {
@@ -402,7 +576,8 @@ unsafe fn menu(hwnd: HWND) -> windows::core::Result<()> {
         ("Gestures", 13..24),
         ("Work", 24..35),
         ("Results and helpers", 35..travel::FETCH),
-        ("Travel", travel::FETCH..ACTIONS.len()),
+        ("Travel", travel::FETCH..travel::RETURN + 1),
+        ("Shows", travel::RETURN + 1..ACTIONS.len()),
     ] {
         let sub = CreatePopupMenu()?;
         AppendMenuW(m, MF_POPUP, sub.0 as usize, &HSTRING::from(name))?;
@@ -453,6 +628,8 @@ unsafe fn menu(hwnd: HWND) -> windows::core::Result<()> {
             )?;
         }
     }
+    companion_menu(m)?;
+    AppendMenuW(m, MF_SEPARATOR, 0, None)?;
     add(5, "Always on top", top)?;
     add(6, "Quiet idle", quiet)?;
     add(7, "Sound effects", sound)?;
@@ -513,6 +690,25 @@ pub unsafe fn command(hwnd: HWND, id: i32) -> windows::core::Result<()> {
                 } else {
                     s.prefs.sources.push(name.into())
                 }
+            }
+            if s.enabled {
+                s.prefs.save()
+            }
+        }),
+        8000 | 8001 | 8100..=8190 => {
+            STATE.with_borrow_mut(|s| s.hidden = false);
+            companion::request(match id {
+                8000 => companion::Request::Report,
+                8001 => companion::Request::Pitch,
+                _ => companion::Request::Focus((id - 8100) as u32),
+            })
+        }
+        8002 => claude_limits(hwnd),
+        8010..=8012 | 8020..=8025 | 10000..=11439 => STATE.with_borrow_mut(|s| {
+            match id {
+                8010..=8012 => s.prefs.voice = voice::VOICES[(id - 8010) as usize].into(),
+                8020..=8025 => s.prefs.outfit = outfit::OUTFITS[(id - 8020) as usize].into(),
+                _ => s.prefs.report_at = (id - 10000) as u32,
             }
             if s.enabled {
                 s.prefs.save()

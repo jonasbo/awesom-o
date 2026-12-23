@@ -34,6 +34,19 @@ jobs:
       - run: cargo test --release --locked
       - run: cargo build --release --locked
 
+      # Plays the desktop test and draws every action, hat and speech bubble.
+      - name: Draw everything
+        run: |
+          $test = Start-Process target\release\awesomo-gpu.exe '--smoke', '--capture' -PassThru
+          if (-not $test.WaitForExit(120000)) { $test.Kill(); throw 'the desktop test hangs' }
+          if ($test.ExitCode) { throw (Get-Content gpu-error.txt -Raw) }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: drawings
+          path: native-gpu/target/*.png
+          if-no-files-found: ignore
+
       - name: Build the installer
         id: pack
         run: |

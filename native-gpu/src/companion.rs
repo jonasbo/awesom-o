@@ -1,0 +1,606 @@
+//! His head: decides what he says and when he puts on a show.
+use crate::{
+    board::{Board, Item, News},
+    desktop, stats, usage,
+    voice::{self, Random, Topic},
+};
+use std::{cell::RefCell, collections::HashMap};
+use windows::Win32::{
+    System::SystemInformation::{GetLocalTime, GetTickCount},
+    UI::{
+        Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+        Shell::{SHQueryUserNotificationState, QUNS_ACCEPTS_NOTIFICATIONS},
+    },
+};
+
+const SECOND: u64 = 1000;
+const MINUTE: u64 = 60 * SECOND;
+/// Turns that end sooner than this are not worth a remark.
+const SHORT: u64 = 20 * SECOND;
+
+pub enum Request {
+    Poke,
+    Seen(String, String),
+    Focus(u32),
+    Report,
+    Pitch,
+}
+thread_local! {
+    static REQUESTS: RefCell<Vec<Request>> = const { RefCell::new(Vec::new()) };
+    static FOCUS: RefCell<Option<u64>> = const { RefCell::new(None) };
+}
+pub fn request(r: Request) {
+    REQUESTS.with_borrow_mut(|list| list.push(r))
+}
+pub fn requested() -> bool {
+    REQUESTS.with_borrow(|list| !list.is_empty())
+}
+/// Minutes left on the focus timer, for the menu.
+pub fn focus_left() -> Option<u64> {
+    FOCUS.with_borrow(|left| left.map(|ms| ms.div_ceil(MINUTE)))
+}
+
+/// The world around him. Tests make their own.
+#[derive(Clone)]
+pub struct Moment {
+    pub now: u64,
+    pub date: String,
+    /// Minutes since midnight.
+    pub clock: u32,
+    /// Milliseconds since the last key press or mouse movement.
+    pub away: u64,
+    /// A game, a presentation or a full-screen app.
+    pub busy: bool,
+}
+impl Moment {
+    pub fn read(now: u64) -> Self {
+        unsafe {
+            let time = GetLocalTime();
+            let mut input = LASTINPUTINFO {
+                cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+                ..Default::default()
+            };
+            let away = if GetLastInputInfo(&mut input).as_bool() {
+                GetTickCount().wrapping_sub(input.dwTime) as u64
+            } else {
+                0
+            };
+            Self {
+                now,
+                date: format!("{:04}-{:02}-{:02}", time.wYear, time.wMonth, time.wDay),
+                clock: time.wHour as u32 * 60 + time.wMinute as u32,
+                away,
+                busy: SHQueryUserNotificationState().is_ok_and(|s| s != QUNS_ACCEPTS_NOTIFICATIONS),
+            }
+        }
+    }
+}
+/// What the user chose.
+#[derive(Clone)]
+pub struct Taste {
+    pub voice: String,
+    pub quiet: bool,
+    pub celebrate: bool,
+    pub paused: bool,
+    /// Minutes since midnight for the daily report.
+    pub report: Option<u32>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Speech {
+    text: String,
+    until: u64,
+    rank: u8,
+}
+enum Timer {
+    Off,
+    Focus {
+        end: u64,
+        minutes: u32,
+    },
+    Break {
+        end: u64,
+        nag: u64,
+        nags: u8,
+        rested: bool,
+    },
+}
+pub struct Companion {
+    random: Random,
+    speech: Option<Speech>,
+    show: Option<(&'static str, u64)>,
+    waiting: Option<(String, String, u8)>,
+    recent: u64,
+    /// Passing runs in a row per project, or failing runs if negative.
+    runs: HashMap<String, i32>,
+    pokes: Vec<u64>,
+    timer: Timer,
+    warned: HashMap<&'static str, (u64, u32)>,
+    chatter: u64,
+    pub day: stats::Day,
+    dirty: bool,
+}
+impl Companion {
+    pub fn new(seed: u64, day: stats::Day) -> Self {
+        let mut random = Random::new(seed);
+        let chatter = Self::boredom(&mut random);
+        Self {
+            random,
+            speech: None,
+            show: None,
+            waiting: None,
+            recent: 0,
+            runs: HashMap::new(),
+            pokes: vec![],
+            timer: Timer::Off,
+            warned: HashMap::new(),
+            chatter,
+            day,
+            dirty: false,
+        }
+    }
+    fn boredom(random: &mut Random) -> u64 {
+        (45 + random.next() % 46) * MINUTE
+    }
+    pub fn focusing(&self) -> bool {
+        matches!(self.timer, Timer::Focus { .. })
+    }
+    /// The words for his speech bubble.
+    pub fn words(&self) -> Option<&str> {
+        self.speech.as_ref().map(|s| s.text.as_str())
+    }
+    /// The act he performs, unless something urgent happens.
+    pub fn show(&self) -> Option<&'static str> {
+        self.show.map(|s| s.0)
+    }
+    /// How impatient he is about a waiting agent, from 0 to 3.
+    pub fn impatience(&self) -> u8 {
+        self.waiting.as_ref().map_or(0, |w| w.2)
+    }
+    /// Takes the counts that must be saved.
+    pub fn unsaved(&mut self) -> Option<&stats::Day> {
+        std::mem::take(&mut self.dirty).then_some(&self.day)
+    }
+    /// Milliseconds until he has something to do, for when he sleeps off screen.
+    pub fn wake_after(&self, now: u64) -> u32 {
+        let due = match self.timer {
+            Timer::Focus { end, .. } | Timer::Break { end, .. } => end,
+            Timer::Off => return u32::MAX,
+        };
+        due.saturating_sub(now).clamp(1, MINUTE) as u32
+    }
+    fn say(&mut self, text: String, rank: u8, now: u64, seconds: u64) {
+        if text.is_empty() || self.speech.as_ref().is_some_and(|s| s.rank > rank) {
+            return;
+        }
+        self.speech = Some(Speech {
+            text,
+            until: now + seconds * SECOND,
+            rank,
+        });
+        if std::mem::take(&mut self.recent) != 0 {
+            crate::panel::talk_about(None)
+        }
+    }
+    fn tell(&mut self, taste: &Taste, topic: Topic, at: (&str, &str), rank: u8, now: u64) {
+        let text = voice::line(&taste.voice, topic, at.0, at.1, &mut self.random);
+        // About three words a second, after a moment to notice it.
+        let seconds = 3 + text.split_whitespace().count() as u64 / 3;
+        self.say(text, rank, now, seconds.max(5))
+    }
+    fn act(&mut self, name: &'static str, now: u64, ms: u64) {
+        self.show = Some((name, now + ms))
+    }
+    fn hear(&mut self, item: Item, taste: &Taste, now: u64) {
+        let at = (item.source.as_str(), item.project.as_str());
+        let calm = taste.paused || self.focusing();
+        match item.news {
+            News::Asked => self.day.waits += 1,
+            News::Answered(ms) => self.day.waited_seconds += ms / SECOND,
+            News::Done(ms) => {
+                self.day.turns += 1;
+                if !calm && ms >= SHORT {
+                    self.tell(taste, Topic::Done, at, 1, now);
+                    self.recent = now + 20 * SECOND;
+                    crate::panel::talk_about(Some((item.source.clone(), item.session.clone())));
+                }
+            }
+            News::TurnFailed if !calm => self.tell(taste, Topic::TurnFailed, at, 1, now),
+            News::TurnFailed => {}
+            News::Passed => {
+                self.day.passed += 1;
+                let run = self.runs.entry(item.project.clone()).or_default();
+                let recovered = *run < 0;
+                *run = (*run).max(0) + 1;
+                let run = *run as u32;
+                if calm {
+                } else if taste.celebrate && (matches!(run, 10 | 25) || run % 50 == 0) {
+                    self.act("Hero", now, 7 * SECOND);
+                    self.tell(taste, Topic::Streak(run), at, 1, now)
+                } else if recovered || run == 1 {
+                    self.tell(taste, Topic::TestsPassed, at, 1, now)
+                }
+            }
+            News::Failed => {
+                self.day.failed += 1;
+                let run = self.runs.entry(item.project.clone()).or_default();
+                *run = (*run).min(0) - 1;
+                let run = run.unsigned_abs();
+                if calm {
+                } else if run % 3 == 0 {
+                    self.act("Funeral", now, 8 * SECOND);
+                    self.tell(taste, Topic::Funeral(run), at, 1, now)
+                } else if run == 1 {
+                    self.tell(taste, Topic::TestsFailed, at, 1, now)
+                }
+            }
+        }
+        self.dirty = true;
+    }
+    /// Remarks about a desktop alert.
+    pub fn alert(&mut self, action: &str, what: &str, lead: u32, taste: &Taste, now: u64) {
+        let topic = match action {
+            "Mail" => Topic::Mail,
+            "Meeting" => Topic::Meeting(lead),
+            "Warning" => Topic::Battery,
+            "Alarm" => Topic::Health(what),
+            _ => return,
+        };
+        self.tell(taste, topic, ("", ""), 2, now)
+    }
+    fn obey(&mut self, request: Request, board: &mut Board, taste: &Taste, now: u64) {
+        match request {
+            Request::Poke => {
+                self.pokes.retain(|at| at + 4 * SECOND > now);
+                self.pokes.push(now);
+                if self.pokes.len() >= 5 {
+                    self.pokes.clear();
+                    self.act("Slip", now, 3600);
+                    self.tell(taste, Topic::HeadOff, ("", ""), 1, now)
+                } else if self.pokes.len() == 3 {
+                    self.tell(taste, Topic::Poke, ("", ""), 0, now)
+                }
+            }
+            Request::Seen(source, session) => {
+                board.seen(&source, &session);
+                self.recent = 0;
+                crate::panel::talk_about(None)
+            }
+            Request::Focus(0) => {
+                if self.focusing() {
+                    self.tell(taste, Topic::FocusStop, ("", ""), 1, now)
+                }
+                self.timer = Timer::Off
+            }
+            Request::Focus(minutes) => {
+                self.timer = Timer::Focus {
+                    end: now + minutes as u64 * MINUTE,
+                    minutes,
+                };
+                self.tell(taste, Topic::FocusStart(minutes), ("", ""), 1, now)
+            }
+            Request::Report => self.report(taste, now),
+            Request::Pitch => self.pitch(now),
+        }
+    }
+    fn report(&mut self, taste: &Taste, now: u64) {
+        self.act("Presenting", now, 14 * SECOND);
+        // An answer to the user, so also when his voice is off.
+        self.say(self.day.report(taste.voice == "Robot"), 2, now, 14)
+    }
+    fn pitch(&mut self, now: u64) {
+        let text = voice::pitch(&mut self.random);
+        self.act("Idea", now, 2900);
+        self.say(text, 0, now, 14)
+    }
+    fn time(&mut self, m: &Moment, taste: &Taste) {
+        let now = m.now;
+        match &mut self.timer {
+            Timer::Off => {}
+            &mut Timer::Focus { end, minutes } if now >= end => {
+                let rest = if minutes >= 50 { 10 } else { 5 };
+                self.timer = Timer::Break {
+                    end: now + rest * MINUTE,
+                    nag: now + 90 * SECOND,
+                    nags: 0,
+                    rested: false,
+                };
+                self.day.focus_minutes += minutes;
+                self.dirty = true;
+                desktop::wake();
+                self.act("Meeting", now, 4050);
+                self.tell(taste, Topic::FocusDone(minutes), ("", ""), 2, now);
+                if let Some(s) = &mut self.speech {
+                    s.until = s.until.max(now + 20 * SECOND)
+                }
+            }
+            Timer::Focus { .. } => {}
+            Timer::Break {
+                end,
+                nag,
+                nags,
+                rested,
+            } => {
+                *rested |= m.away >= MINUTE;
+                if now >= *end {
+                    let rested = *rested;
+                    self.timer = Timer::Off;
+                    if rested {
+                        self.tell(taste, Topic::BreakOver, ("", ""), 1, now)
+                    }
+                } else if now >= *nag && !*rested && *nags < 2 && m.away < 5 * SECOND && !m.busy {
+                    *nag = now + 90 * SECOND;
+                    *nags += 1;
+                    self.act("Attention", now, 1200);
+                    self.tell(taste, Topic::Nag, ("", ""), 1, now)
+                }
+            }
+        }
+    }
+    fn limits(&mut self, limit: Option<(&'static str, f64, u64)>, taste: &Taste, now: u64) {
+        let Some((agent, used, reset)) = limit else {
+            return;
+        };
+        let level = match used {
+            u if u >= 95. => 95,
+            u if u >= 80. => 80,
+            _ => return,
+        };
+        let last = self.warned.get(agent).copied().unwrap_or_default();
+        if last.0 == reset && last.1 >= level {
+            return;
+        }
+        self.warned.insert(agent, (reset, level));
+        if !taste.paused {
+            let topic = Topic::Limit(used as u32, &desktop::local_time(reset));
+            self.tell(taste, topic, (agent, ""), 2, now)
+        }
+    }
+    pub fn tick(&mut self, m: &Moment, taste: &Taste, board: &mut Board) {
+        let now = m.now;
+        if self.day.roll(&m.date) {
+            self.dirty = true
+        }
+        if self.speech.as_ref().is_some_and(|s| s.until <= now) {
+            self.speech = None
+        }
+        if self.show.is_some_and(|s| s.1 <= now) {
+            self.show = None
+        }
+        if self.recent != 0 && self.recent <= now {
+            self.recent = 0;
+            crate::panel::talk_about(None)
+        }
+        for item in std::mem::take(&mut board.news) {
+            self.hear(item, taste, now)
+        }
+        for request in REQUESTS.take() {
+            self.obey(request, board, taste, now)
+        }
+        self.time(m, taste);
+        FOCUS.set(match self.timer {
+            Timer::Focus { end, .. } => Some(end.saturating_sub(now)),
+            _ => None,
+        });
+        self.limits(usage::top(), taste, now);
+        // A waiting agent has the last word until someone answers.
+        let waiting = board
+            .top(now)
+            .filter(|_| !taste.paused)
+            .and_then(|s| Some((s, s.waiting(now)?)))
+            .map(|(s, ms)| {
+                let level = match ms / SECOND {
+                    _ if taste.quiet => 0,
+                    0..30 => 0,
+                    30..60 => 1,
+                    60..120 => 2,
+                    _ => 3,
+                };
+                (s.source.clone(), s.project.clone(), level, s.priority == 90)
+            });
+        match waiting {
+            Some((who, place, level, approval)) => {
+                let same = self
+                    .waiting
+                    .as_ref()
+                    .is_some_and(|w| w.0 == who && w.1 == place && w.2 == level);
+                if !same {
+                    self.speech = None;
+                    self.tell(
+                        taste,
+                        Topic::Waiting(approval, level),
+                        (&who, &place),
+                        3,
+                        now,
+                    );
+                    self.waiting = Some((who, place, level));
+                }
+                if let Some(s) = self.speech.as_mut().filter(|s| s.rank == 3) {
+                    s.until = now + SECOND
+                }
+            }
+            None => {
+                if self.waiting.take().is_some() {
+                    self.speech = None
+                }
+            }
+        }
+        let present = m.away < MINUTE && !m.busy;
+        let free = present && self.speech.is_none() && self.waiting.is_none();
+        if let Some(at) = taste.report {
+            // Not hours later, when he starts in the evening.
+            if free && !self.day.reported && !self.day.empty() && (at..at + 180).contains(&m.clock)
+            {
+                self.day.reported = true;
+                self.dirty = true;
+                desktop::wake();
+                self.report(taste, now);
+                return;
+            }
+        }
+        if now >= self.chatter {
+            self.chatter = now + Self::boredom(&mut self.random);
+            if free
+                && taste.voice == "Robot"
+                && !taste.quiet
+                && !desktop::hidden()
+                && matches!(self.timer, Timer::Off)
+                && self.show.is_none()
+                && board.top(now).is_none()
+            {
+                self.pitch(now)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hooks::Event;
+    fn moment(now: u64) -> Moment {
+        Moment {
+            now,
+            date: "2026-12-23".into(),
+            clock: 600,
+            away: 0,
+            busy: false,
+        }
+    }
+    fn taste() -> Taste {
+        Taste {
+            voice: "Plain".into(),
+            quiet: false,
+            celebrate: true,
+            paused: false,
+            report: Some(1020),
+        }
+    }
+    fn news(news: News) -> Item {
+        Item {
+            news,
+            source: "Claude".into(),
+            session: "a".into(),
+            project: "meritax".into(),
+        }
+    }
+    fn setup() -> (Companion, Board) {
+        REQUESTS.take();
+        (Companion::new(1, Default::default()), Board::default())
+    }
+    #[test]
+    fn funerals_and_capes() {
+        let (mut c, mut b) = setup();
+        for i in 1..=3 {
+            b.news.push(news(News::Failed));
+            c.tick(&moment(i * 1000), &taste(), &mut b);
+            assert_eq!(c.show(), (i == 3).then_some("Funeral"));
+        }
+        assert!(c.words().unwrap().contains("3 times in a row in meritax"));
+        for i in 1..=10 {
+            b.news.push(news(News::Passed));
+            c.tick(&moment(100_000 + i * 1000), &taste(), &mut b);
+            assert_eq!(c.show(), (i == 10).then_some("Hero"));
+        }
+        assert_eq!((c.day.passed, c.day.failed), (10, 3));
+        c.tick(&moment(200_000), &taste(), &mut b);
+        assert_eq!((c.show(), c.words()), (None, None));
+    }
+    #[test]
+    fn grows_impatient_until_seen() {
+        let (mut c, mut b) = setup();
+        let ask = Event {
+            source: "Claude".into(),
+            session: "a".into(),
+            project: "meritax".into(),
+            kind: "PermissionRequest".into(),
+            stamp: 1,
+            ..Default::default()
+        };
+        b.accept(ask, 1000);
+        for (now, level) in [(1000, 0), (32_000, 1), (62_000, 2), (122_000, 3)] {
+            c.tick(&moment(now), &taste(), &mut b);
+            assert_eq!(c.impatience(), level);
+            assert_eq!(c.words(), Some("Claude needs approval in meritax."));
+        }
+        // Short remarks do not push the question away.
+        b.news.push(news(News::Done(60_000)));
+        c.tick(&moment(123_000), &taste(), &mut b);
+        assert!(c.words().unwrap().contains("approval"));
+        request(Request::Seen("Claude".into(), "a".into()));
+        c.tick(&moment(124_000), &taste(), &mut b);
+        assert_eq!((c.words(), c.impatience()), (None, 0));
+        assert_eq!((c.day.waits, c.day.turns), (1, 1));
+    }
+    #[test]
+    fn focus_then_break() {
+        let (mut c, mut b) = setup();
+        request(Request::Focus(25));
+        c.tick(&moment(0), &taste(), &mut b);
+        assert!(c.focusing());
+        assert_eq!(focus_left(), Some(25));
+        b.news.push(news(News::Done(60_000)));
+        c.tick(&moment(10 * MINUTE), &taste(), &mut b);
+        assert_eq!(c.words(), None);
+        c.tick(&moment(25 * MINUTE), &taste(), &mut b);
+        assert!(!c.focusing());
+        assert_eq!((c.show(), c.day.focus_minutes), (Some("Meeting"), 25));
+        assert_eq!(c.words(), Some("25 minutes are over. Take a break."));
+        c.tick(&moment(27 * MINUTE), &taste(), &mut b);
+        assert_eq!(c.words(), Some("Your break has started."));
+        let mut away = moment(29 * MINUTE);
+        away.away = 2 * MINUTE;
+        c.tick(&away, &taste(), &mut b);
+        c.tick(&moment(30 * MINUTE), &taste(), &mut b);
+        assert_eq!(c.words(), Some("The break is over."));
+    }
+    #[test]
+    fn reports_once_when_you_are_there() {
+        let (mut c, mut b) = setup();
+        c.tick(&moment(0), &taste(), &mut b);
+        c.day.turns = 2;
+        let mut m = moment(1000);
+        m.clock = 1021;
+        m.away = 10 * MINUTE;
+        c.tick(&m, &taste(), &mut b);
+        assert_eq!(c.show(), None);
+        m.away = 0;
+        c.tick(&m, &taste(), &mut b);
+        assert_eq!(c.show(), Some("Presenting"));
+        assert!(c.words().unwrap().contains("2 agent turns finished"));
+        assert!(c.unsaved().unwrap().reported);
+        m.now = 60_000;
+        c.tick(&m, &taste(), &mut b);
+        assert_eq!(c.show(), None);
+    }
+    #[test]
+    fn five_pokes_loosen_his_head() {
+        let (mut c, mut b) = setup();
+        for i in 1..=5 {
+            request(Request::Poke);
+            c.tick(&moment(i * 500), &taste(), &mut b);
+            assert_eq!(c.show(), (i == 5).then_some("Slip"));
+        }
+        for i in 1..=6 {
+            request(Request::Poke);
+            c.tick(&moment(100_000 + i * 5000), &taste(), &mut b);
+            assert_eq!(c.show(), None);
+        }
+    }
+    #[test]
+    fn warns_once_per_level_and_reset() {
+        let (mut c, _) = setup();
+        for (used, reset, speaks) in [
+            (50., 100, false),
+            (81., 100, true),
+            (90., 100, false),
+            (96., 100, true),
+            (99., 100, false),
+            (82., 200, true),
+        ] {
+            c.speech = None;
+            c.limits(Some(("Claude", used, reset)), &taste(), 0);
+            assert_eq!(c.words().is_some(), speaks, "{used}");
+        }
+    }
+}

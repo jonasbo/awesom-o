@@ -50,18 +50,24 @@ pub const ACTIONS: &[Action] = &[
     Action("Phone", 60, 0.),
     Action("Fetch", 60, 0.),
     Action("Return", 60, 0.),
+    Action("Knock", 60, 0.),
+    Action("Sign", 60, 0.),
+    Action("Funeral", 60, 0.),
+    Action("Hero", 60, 0.),
+    Action("Slip", 60, 3.6),
+    Action("Focus", 30, 0.),
 ];
 pub fn index(name: &str) -> Option<usize> {
     ACTIONS.iter().position(|a| a.0 == name)
 }
 pub fn light(name: &str) -> f32 {
     match name {
-        "Waiting" | "Warning" | "Attention" => 16.,
-        "Success" | "Celebrating" | "Wake" | "Passed" | "Report" => 17.,
+        "Waiting" | "Warning" | "Attention" | "Knock" | "Sign" => 16.,
+        "Success" | "Celebrating" | "Wake" | "Passed" | "Report" | "Hero" => 17.,
         "Idea" => 47.,
         "Meeting" => 18.,
         "Mail" => 19.,
-        "Error" | "Failed" | "Alarm" | "Sleep" => 14.,
+        "Error" | "Failed" | "Alarm" | "Sleep" | "Funeral" => 14.,
         "Thinking" | "Scanning" | "Calculating" | "Typing" => 15.,
         "Fetch" | "Return" => 14.,
         _ if index(name).is_some_and(|i| i >= 24) => 15.,
@@ -276,6 +282,73 @@ pub fn pose(p: &mut Pose, name: &str, t: f32) {
             p.tilt = -0.15;
         }
         "Fetch" | "Return" => {}
+        "Knock" => {
+            // Close to the glass, three raps, then a look around.
+            let u = t % 3.2;
+            for hit in [0.42, 0.74, 1.06] {
+                p.tap += pulse(u, hit, 0.06);
+            }
+            let listen = beat(1.35, 1.7, 2.7, 3.1);
+            p.z = 120.;
+            p.head = -0.22 + 0.5 * listen;
+            p.tilt = -0.1 + 0.22 * listen;
+            p.eye_x = -20. + 44. * listen;
+            p.eye_y = 6.;
+            p.squint = 0.4 * listen;
+            p.lean = -0.05 * (1. - listen);
+            p.grip = 1.;
+            p.tx = -150. - 14. * p.tap;
+            p.ty = -322. + 26. * p.tap;
+            p.angle = 2.7;
+            p.nod += 5. * p.tap;
+            p.antenna = 0.2 * p.tap;
+        }
+        "Sign" => {
+            p.sign = ramp(t, 0.1, 0.5);
+            p.paper = 1.;
+            p.head = 0.12 * (t * 1.3).sin();
+            p.tilt = 0.12 * (t * 1.3).sin();
+            p.eye_x = 0.;
+            p.eye_y = 0.;
+            p.lift = 26. * jump(t % 4., 1., 0.2) + 26. * jump(t % 4., 1.5, 0.2);
+            p.sad = 0.6;
+        }
+        "Funeral" => {
+            p.grave = ramp(t, 0.1, 0.8);
+            p.sad = ramp(t, 0.4, 1.);
+            p.head = -0.62;
+            p.eye_x = -24.;
+            p.eye_y = 30.;
+            p.x = 110.;
+            p.nod = 18. + 3. * (t * 1.6).sin();
+            p.bob = -9.;
+            p.antenna = -0.5;
+            p.open *= 1. - 0.8 * pulse(t % 3., 2., 0.3);
+            p.fold = ramp(t, 0.5, 1.1);
+        }
+        "Hero" => {
+            p.cape = ramp(t, 0., 0.45);
+            p.raise = ramp(t, 0.35, 0.7);
+            p.lift = ramp(t, 0.7, 1.4) * (46. + 9. * (t * 2.6).sin());
+            p.head = 0.2;
+            p.body = 0.16;
+            p.tilt = -0.08 + 0.03 * nod;
+            p.eye_x = 18.;
+            p.eye_y = -16.;
+            p.smile = ramp(t, 0.6, 1.);
+            p.lean = 0.05;
+        }
+        "Slip" => {
+            p.slip = ramp(t, 0.1, 0.42) - ramp(t, 2.2, 2.6);
+            p.shock = p.slip;
+            p.wave = beat(1.9, 2.2, 2.75, 3.1) * 0.6;
+            p.raise = beat(1.8, 2.15, 2.75, 3.1);
+            p.head = 0.;
+            p.bob = -14. * pulse(t, 2.62, 0.09);
+            p.eye_x = 30. * (t * 9.).sin() * p.slip - 34. * beat(2.8, 2.9, 3.1, 3.2);
+            p.smile = ramp(t, 2.8, 3.);
+            p.antenna = 0.5 * p.slip * (t * 14.).sin();
+        }
         _ => work(p, name, t),
     }
 }
@@ -327,7 +400,7 @@ fn work(p: &mut Pose, name: &str, t: f32) {
             p.lift = 69. * jump(t % 0.87, 0.43, 0.23);
             p.bob = -18. * pulse(t % 0.87, 0.17, 0.08);
         }
-        "Coding" | "Terminal" => {
+        "Coding" | "Terminal" | "Focus" => {
             p.body = -1.32;
             p.base = -1.31;
             p.x = 105.;

@@ -1,8 +1,32 @@
 use crate::hooks::Event;
 use std::collections::{HashMap, HashSet};
+/// What an event meant, for his remarks and the daily report. Times are in milliseconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum News {
+    Asked,
+    Answered(u64),
+    Done(u64),
+    TurnFailed,
+    Passed,
+    Failed,
+}
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Lamp {
+    #[default]
+    Off,
+    Red,
+    Green,
+}
 #[derive(Default)]
 pub struct Board {
     pub rows: HashMap<(String, String), Session>,
+    pub news: Vec<Item>,
+}
+pub struct Item {
+    pub news: News,
+    pub source: String,
+    pub session: String,
+    pub project: String,
 }
 #[derive(Default)]
 pub struct Session {
@@ -21,13 +45,44 @@ pub struct Session {
     closed: HashSet<String>,
     children: HashSet<String>,
     waiting: String,
+    pub window: i64,
+    pub pids: Vec<u32>,
+    asked: Option<u64>,
+    seen: bool,
+    began: u64,
+    revision: u32,
+    lamp: Lamp,
 }
 impl Session {
+    fn waits(&self) -> bool {
+        matches!(self.priority, 85 | 90)
+    }
+    /// How long he has been waiting for the user, unless the user has already looked.
+    pub fn waiting(&self, now: u64) -> Option<u64> {
+        self.asked
+            .filter(|_| self.waits() && !self.seen)
+            .map(|at| now.saturating_sub(at))
+    }
+    /// A question that the user has seen makes room for other work.
+    pub fn rank(&self) -> u8 {
+        if self.waits() && self.seen {
+            41
+        } else {
+            self.priority
+        }
+    }
     pub fn child_count(&self) -> usize {
         self.children.len()
     }
     fn set(&mut self, now: u64, state: (&'static str, &'static str, u8, u64)) {
         let (detail, pose, priority, seconds) = state;
+        self.revision = self.revision.wrapping_add(1);
+        if !matches!(priority, 85 | 90) {
+            self.asked = None;
+            self.seen = false
+        } else if !self.waits() {
+            self.asked = Some(now)
+        }
         self.updated = now;
         self.expires = now + seconds * 1000;
         self.detail = detail;
@@ -59,6 +114,7 @@ impl Session {
     pub fn animation(&self, now: u64) -> &'static str {
         let age = now.saturating_sub(self.updated);
         match self.priority {
+            85 | 90 if self.seen => "Idle",
             85 | 90 if age < 3000 => "Attention",
             40 if now < self.preview.1 => self.preview.0,
             47..=52 if age >= 12000 => "Monitoring",
@@ -113,6 +169,8 @@ impl Session {
                 self.clear();
                 self.closed.clear();
                 self.preview = ("", 0);
+                self.began = now;
+                self.lamp = Lamp::Off;
                 return self.work(now);
             }
             _ => {}
@@ -137,12 +195,13 @@ impl Session {
         }
         if matches!(kind, "PermissionRequest" | "Input") || e.activity == "Input" {
             self.waiting = e.tool;
+            self.seen = false;
             return self.set(
                 now,
                 if kind == "PermissionRequest" {
-                    ("Approval requested", "Waiting", 90, 90)
+                    ("Approval requested", "Waiting", 90, 300)
                 } else {
-                    ("Input requested", "Waiting", 85, 90)
+                    ("Input requested", "Waiting", 85, 300)
                 },
             );
         }
@@ -208,6 +267,7 @@ impl Board {
             return;
         }
         let key = (e.source.clone(), e.session.clone());
+        let id = e.session.clone();
         if self.rows.len() >= 64 && !self.rows.contains_key(&key) {
             if let Some(k) = self
                 .rows
@@ -218,18 +278,71 @@ impl Board {
                 self.rows.remove(&k);
             }
         }
-        self.rows
-            .entry(key)
-            .or_insert_with(|| {
-                let mut s = Session {
-                    source: e.source.clone(),
-                    project: e.project.clone(),
-                    ..Default::default()
-                };
-                s.set(now, ("Connected", "Idle", 0, 180));
-                s
+        let session = self.rows.entry(key).or_insert_with(|| {
+            let mut s = Session {
+                source: e.source.clone(),
+                project: e.project.clone(),
+                ..Default::default()
+            };
+            s.set(now, ("Connected", "Idle", 0, 180));
+            s
+        });
+        if e.window != 0 || !e.pids.is_empty() {
+            session.window = e.window;
+            session.pids = e.pids.clone();
+        }
+        let (revision, asked) = (session.revision, session.asked);
+        session.accept(e, now);
+        if session.revision == revision {
+            return;
+        }
+        let mut tell = |news| {
+            self.news.push(Item {
+                news,
+                source: session.source.clone(),
+                session: id.clone(),
+                project: session.project.clone(),
             })
-            .accept(e, now)
+        };
+        match (asked, session.asked) {
+            (None, Some(_)) => tell(News::Asked),
+            (Some(at), None) => tell(News::Answered(now.saturating_sub(at))),
+            _ => {}
+        }
+        match (session.detail, session.pose) {
+            ("Turn ended", _) => {
+                session.lamp = Lamp::Green;
+                tell(News::Done(now.saturating_sub(session.began)))
+            }
+            ("Turn failed", _) => {
+                session.lamp = Lamp::Red;
+                tell(News::TurnFailed)
+            }
+            ("Tests passed", _) => {
+                session.lamp = Lamp::Off;
+                tell(News::Passed)
+            }
+            ("Tool issue", "Failed") => {
+                session.lamp = Lamp::Red;
+                tell(News::Failed)
+            }
+            _ => {}
+        }
+    }
+    /// The user went to look at a waiting session.
+    pub fn seen(&mut self, source: &str, session: &str) {
+        if let Some(s) = self.rows.get_mut(&(source.into(), session.into())) {
+            s.seen = true
+        }
+    }
+    /// The red, yellow and green button: failed, waiting for the user, and done.
+    pub fn lamps(&self) -> [bool; 3] {
+        let any = |f: fn(&Session) -> bool| self.rows.values().any(f);
+        [
+            any(|s| s.lamp == Lamp::Red),
+            any(Session::waits),
+            any(|s| s.lamp == Lamp::Green),
+        ]
     }
     pub fn top(&mut self, now: u64) -> Option<&Session> {
         self.rows.retain(|_, s| {
@@ -257,7 +370,7 @@ impl Board {
         self.rows
             .values()
             .filter(|s| s.priority > 0)
-            .max_by_key(|s| (s.priority, s.updated))
+            .max_by_key(|s| (s.rank(), s.updated))
     }
 }
 #[cfg(test)]
@@ -288,6 +401,59 @@ mod tests {
         board.accept(event("a", "PostToolUse", "Passed", 4), 14000);
         assert_eq!(board.top(14000).unwrap().pose, "Passed");
         assert!(board.top(19000).is_none());
+    }
+    #[test]
+    fn waiting_until_seen_or_answered() {
+        let mut b = Board::default();
+        let send = |b: &mut Board, kind, activity, tool: &str, stamp, now| {
+            let mut e = event("a", kind, activity, stamp);
+            e.tool = tool.into();
+            b.accept(e, now)
+        };
+        send(&mut b, "UserPromptSubmit", "", "", 1, 0);
+        send(&mut b, "PermissionRequest", "", "1", 2, 1000);
+        let s = b.top(31000).unwrap();
+        assert_eq!((s.waiting(31000), s.rank()), (Some(30000), 90));
+        assert_eq!(b.lamps(), [false, true, false]);
+        b.seen("Claude", "a");
+        let s = b.top(32000).unwrap();
+        assert_eq!((s.waiting(32000), s.rank()), (None, 41));
+        assert_eq!(s.animation(32000), "Idle");
+        // Another question calls for attention again.
+        send(&mut b, "PermissionRequest", "", "2", 3, 33000);
+        assert!(b.top(33000).unwrap().waiting(33000).is_some());
+        send(&mut b, "PostToolUse", "", "2", 4, 40000);
+        send(&mut b, "PreToolUse", "Testing", "3", 5, 41000);
+        send(&mut b, "PostToolUseFailure", "", "3", 6, 42000);
+        assert_eq!(b.lamps(), [true, false, false]);
+        send(&mut b, "Stop", "", "", 7, 60000);
+        assert_eq!(b.lamps(), [false, false, true]);
+        let news: Vec<_> = b.news.iter().map(|n| n.news).collect();
+        assert_eq!(
+            news,
+            [
+                News::Asked,
+                News::Answered(39000),
+                News::Failed,
+                News::Done(60000)
+            ]
+        );
+    }
+    #[test]
+    fn reports_test_runs() {
+        let mut b = Board::default();
+        for (i, kind, activity) in [
+            (1, "PreToolUse", "Testing"),
+            (2, "PostToolUse", "Passed"),
+            (3, "PreToolUse", "Testing"),
+            (4, "PostToolUseFailure", ""),
+        ] {
+            let mut e = event("a", kind, activity, i);
+            e.tool = format!("tool {}", (i + 1) / 2);
+            b.accept(e, i as u64 * 100);
+        }
+        let news: Vec<_> = b.news.iter().map(|n| n.news).collect();
+        assert_eq!(news, [News::Passed, News::Failed]);
     }
     #[test]
     fn repeated_tool_calls_stay_on_screen() {

@@ -18,6 +18,14 @@ use windows_sys::Win32::{
 pub struct Event {
     #[serde(default)]
     pub starts: Option<Vec<i64>>,
+    /// Percent used and the reset in Unix seconds, for the 5-hour and the weekly limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<[(f64, u64); 2]>,
+    /// The terminal window and the parent processes of the agent.
+    #[serde(default)]
+    pub window: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pids: Vec<u32>,
     pub source: String,
     #[serde(default, deserialize_with = "nullable")]
     pub session: String,
@@ -155,6 +163,12 @@ pub fn normalize(source: &str, input: &[u8], stamp: i64) -> Option<Event> {
                 } else {
                     kind = "PostToolUseFailure"
                 }
+            } else if source == "Claude"
+                && r["interrupted"] == false
+                && r["backgroundTaskId"].is_null()
+            {
+                // Claude Code reports a failed command as another event, without an exit code.
+                activity = "Passed"
             }
             let error = field("is_error", "isError");
             if error == true
@@ -178,7 +192,6 @@ pub fn normalize(source: &str, input: &[u8], stamp: i64) -> Option<Event> {
         .take(45)
         .collect();
     Some(Event {
-        starts: None,
         source: source.into(),
         session: id(text("session_id")),
         project,
@@ -188,6 +201,7 @@ pub fn normalize(source: &str, input: &[u8], stamp: i64) -> Option<Event> {
         turn: id(text("turn_id")),
         child: id(text("agent_id")),
         stamp,
+        ..Default::default()
     })
 }
 fn wide(s: &str) -> Vec<u16> {
@@ -272,11 +286,22 @@ pub fn signal(event: Event, test: bool) -> crate::Fallible<()> {
 }
 pub fn observe(source: &str, test: bool) {
     let ticks = utc();
+    if source == "Codex" {
+        let _ = std::io::stdout().write_all(b"{}");
+        let _ = std::io::stdout().flush();
+    }
     let mut input = Vec::new();
     let mut stdin = std::io::stdin().lock();
     if stdin.by_ref().take(8388609).read_to_end(&mut input).is_ok() && input.len() <= 8388608 {
         if let Some((name, _)) = identity(test) {
-            if let Some(event) = normalize(source, &input, ticks as i64) {
+            if let Some(mut event) = normalize(source, &input, ticks as i64) {
+                if matches!(
+                    event.kind.as_str(),
+                    "SessionStart" | "UserPromptSubmit" | "PermissionRequest" | "Input" | "Stop"
+                ) || event.activity == "Input"
+                {
+                    (event.window, event.pids) = crate::place::locate()
+                }
                 if let Ok(data) = serde_json::to_vec(&event) {
                     let worker = std::thread::spawn(move || send(&name, &data));
                     let end = Instant::now() + Duration::from_millis(265);
@@ -289,9 +314,43 @@ pub fn observe(source: &str, test: bool) {
     } else {
         let _ = std::io::copy(&mut stdin, &mut std::io::sink());
     }
-    if source == "Codex" {
-        let _ = std::io::stdout().write_all(b"{}");
+}
+/// The status line of Claude Code. Its input has the usage limits, which no hook receives.
+pub fn status_line(test: bool) {
+    let mut input = Vec::new();
+    let stdin = std::io::stdin().lock();
+    if stdin.take(1048576).read_to_end(&mut input).is_err() {
+        return;
     }
+    let Some(limits) = serde_json::from_slice(&input).ok().and_then(|v| limits(&v)) else {
+        return;
+    };
+    let text: Vec<_> = [("5h", limits[0]), ("week", limits[1])]
+        .iter()
+        .filter(|(_, l)| l.1 > 0)
+        .map(|(name, l)| format!("{name} {:.0}%", l.0))
+        .collect();
+    println!("{}", text.join(" · "));
+    let _ = signal(
+        Event {
+            source: "Claude".into(),
+            kind: "Limits".into(),
+            limits: Some(limits),
+            stamp: utc(),
+            ..Default::default()
+        },
+        test,
+    );
+}
+fn limits(v: &serde_json::Value) -> Option<[(f64, u64); 2]> {
+    let all = ["five_hour", "seven_day"].map(|name| {
+        let w = &v["rate_limits"][name];
+        w["used_percentage"]
+            .as_f64()
+            .zip(w["resets_at"].as_u64())
+            .unwrap_or_default()
+    });
+    all.iter().any(|l| l.1 > 0).then_some(all)
 }
 
 use std::{
@@ -432,6 +491,22 @@ mod tests {
         let data = serde_json::to_string(&event).unwrap();
         assert!(!data.contains("private") && !data.contains("secret") && !data.contains("cargo"));
         assert!(normalize("Other", input, 1).is_none());
+    }
+    #[test]
+    fn claude_limits_and_test_results() {
+        let v = serde_json::json!({"rate_limits":{"five_hour":{"used_percentage":42.5,"resets_at":100}}});
+        assert_eq!(limits(&v), Some([(42.5, 100), (0., 0)]));
+        assert_eq!(limits(&serde_json::json!({})), None);
+        let activity = |source: &str, response: &str| {
+            let input = format!(
+                r#"{{"hook_event_name":"PostToolUse","session_id":"a","cwd":"C:\\a","tool_response":{response}}}"#
+            );
+            normalize(source, input.as_bytes(), 1).unwrap().activity
+        };
+        assert_eq!(activity("Claude", r#"{"interrupted":false}"#), "Passed");
+        assert_eq!(activity("Claude", r#"{"interrupted":true}"#), "");
+        assert_eq!(activity("Claude", r#"{"filePath":"a"}"#), "");
+        assert_eq!(activity("Codex", r#"{"interrupted":false}"#), "");
     }
     #[test]
     fn round_trip() {

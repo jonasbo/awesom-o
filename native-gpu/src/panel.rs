@@ -21,6 +21,8 @@ struct Row {
     age: String,
     priority: u8,
     stamp: u64,
+    window: i64,
+    pids: Vec<u32>,
 }
 thread_local! {
  static PANEL:Cell<HWND>=Cell::new(HWND::default());
@@ -28,6 +30,7 @@ thread_local! {
  static LISTENING:Cell<bool>=const{Cell::new(false)};
  static ROWS:RefCell<Vec<Row>>=const{RefCell::new(Vec::new())};
  static WAITING:RefCell<Option<(String,String)>>=const{RefCell::new(None)};
+ static RECENT:RefCell<Option<(String,String)>>=const{RefCell::new(None)};
  static LAST_UPDATE:Cell<u64>=const{Cell::new(0)};
  static FONTS:Cell<[HFONT;3]>=Cell::new([HFONT::default();3]);
  static BACKGROUND:Cell<HBRUSH>=Cell::new(HBRUSH::default());
@@ -78,6 +81,8 @@ fn rows(board: &board::Board, now: u64) -> Vec<Row> {
                 },
                 priority: s.priority,
                 stamp: s.updated,
+                window: s.window,
+                pids: s.pids.clone(),
             }
         })
         .collect();
@@ -219,8 +224,20 @@ unsafe extern "system" fn find_app(h: HWND, l: LPARAM) -> BOOL {
     }
     BOOL(1)
 }
-unsafe fn focus(source: &str) {
+/// The session that he talks about, so that a click on him leads there.
+pub fn talk_about(session: Option<(String, String)>) {
+    RECENT.set(session)
+}
+unsafe fn focus(source: &str, session: &str) {
     if !matches!(source, "Claude" | "Codex") {
+        return;
+    }
+    let row = ROWS.with_borrow(|rows| {
+        rows.iter()
+            .find(|r| r.agent == source && r.session == session)
+            .cloned()
+    });
+    if row.is_some_and(|r| place::show(r.window, &r.pids, &r.project)) {
         return;
     }
     let mut search = (source.to_lowercase(), Vec::<HWND>::new());
@@ -242,9 +259,12 @@ pub unsafe fn focus_waiting() -> bool {
     if desktop::paused() {
         return false;
     }
-    let waiting = WAITING.with_borrow(Clone::clone);
-    if let Some((source, _)) = waiting {
-        focus(&source);
+    let waiting = WAITING
+        .with_borrow(Clone::clone)
+        .or_else(|| RECENT.with_borrow(Clone::clone));
+    if let Some((source, session)) = waiting {
+        focus(&source, &session);
+        companion::request(companion::Request::Seen(source, session));
         true
     } else {
         false
@@ -368,7 +388,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             if info.idFrom == LIST as usize && matches!(info.code, NM_DBLCLK | NM_RETURN) {
                 let row = ROWS.with_borrow(|rows| rows.get(selected(info.hwndFrom)).cloned());
                 if let Some(row) = row {
-                    focus(&row.agent)
+                    focus(&row.agent, &row.session)
                 }
             }
         }
