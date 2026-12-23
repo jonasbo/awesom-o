@@ -281,7 +281,7 @@ unsafe fn stream(rx: &Receiver<&'static str>, mix: &mut Mix) -> bool {
 }
 pub fn play(name: &'static str) {
     static TX: OnceLock<SyncSender<&'static str>> = OnceLock::new();
-    if !crate::desktop::sound() {
+    if !crate::desktop::audible() {
         if let Some(tx) = TX.get() {
             let _ = tx.try_send("Mute");
         }

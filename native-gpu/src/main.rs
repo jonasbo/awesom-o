@@ -29,11 +29,14 @@ static MODE: AtomicUsize = AtomicUsize::new(0);
 
 mod alerts;
 mod audio;
+mod briefing;
 mod bubble;
 mod companion;
 mod idle;
+mod manners;
 mod motion;
 mod outfit;
+mod outlook;
 mod paint;
 mod place;
 mod pointer;
@@ -223,6 +226,8 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
         },
     );
     let mut bubble = bubble::Bubble::default();
+    let mut watch = manners::Watch::default();
+    let mut unseen = None;
     let mut outfit = "";
     let mut clock = None;
     let mut gauge = 0f32;
@@ -261,7 +266,7 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
         if smoke
             && smoke_clock.elapsed().as_millis()
                 > [
-                    500, 500, 2700, 2350, 500, 500, 500, 500, 500, 1050, 1550, 1650,
+                    500, 500, 2700, 2350, 2700, 2350, 500, 500, 500, 500, 500, 1050, 1550, 1650,
                 ][stage]
         {
             match stage {
@@ -338,15 +343,36 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
                         return Err("Restore failed".into());
                     }
                     bubble::smoke(hwnd)?;
+                    saw_return = false;
+                    desktop::set_call(true);
+                }
+                4 => {
+                    // An alert does not bring him back during a call, the end of it does.
+                    if !journey.parked || IsWindowVisible(hwnd).as_bool() || !desktop::hidden() {
+                        return Err("Did not step aside for a call".into());
+                    }
+                    desktop::wake();
+                    if !desktop::hidden() {
+                        return Err("Came back during a call".into());
+                    }
+                    desktop::set_call(false);
+                }
+                5 => {
+                    let mut r = RECT::default();
+                    GetWindowRect(hwnd, &mut r)?;
+                    if !saw_return || r.left != smoke_home.left || !IsWindowVisible(hwnd).as_bool()
+                    {
+                        return Err("Did not return after a call".into());
+                    }
                     desktop::command(hwnd, 2)?;
                 }
-                4 => desktop::command(hwnd, 3)?,
-                5 => desktop::command(hwnd, 4)?,
-                6 => {
+                6 => desktop::command(hwnd, 3)?,
+                7 => desktop::command(hwnd, 4)?,
+                8 => {
                     desktop::command(hwnd, 8)?;
                     health::simulate_failure();
                 }
-                7 => {
+                9 => {
                     if !desktop::paused()
                         || ACTIONS[mode].0 != "Alarm"
                         || !health::report().contains("HTTP 503")
@@ -355,7 +381,7 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
                     }
                     excel::point_at((smoke_home.left + 120, smoke_home.top + 140));
                 }
-                8 => {
+                10 => {
                     let mut r = RECT::default();
                     GetWindowRect(hwnd, &mut r)?;
                     let scale = (smoke_home.right - smoke_home.left) as f64 / 452.;
@@ -369,13 +395,13 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
                     saw_return = false;
                     desktop::command(hwnd, 1000 + travel::RETURN as i32)?;
                 }
-                9 => {
+                11 => {
                     if mode != travel::FETCH || journey.parked {
                         return Err("Round trip skipped the departure".into());
                     }
                     desktop::command(hwnd, 3)?;
                 }
-                10 => {
+                12 => {
                     if mode != travel::RETURN || !saw_return || journey.parked {
                         return Err("Interrupted trip missed the return".into());
                     }
@@ -417,13 +443,21 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
                 board.accept(event, now);
                 changed = true;
             }
-            let taste = desktop::taste();
+            let mut taste = desktop::taste();
+            // Without the agents another companion runs, which does this.
+            taste.briefing &= rx.is_some();
             if alive {
                 // Requests from clicks and the menu come at once, all else a few times a second.
                 let due = clock.is_none_or(|at| now >= at) || changed || companion::requested();
                 if due {
                     clock = Some(now + 200);
+                    desktop::watch_calls(&mut watch, now);
                     let moment = companion::Moment::read(now);
+                    mind.agenda = notices
+                        .starts(desktop::accepts)
+                        .into_iter()
+                        .filter_map(|t| desktop::minutes_today(hooks::unix(t)))
+                        .collect();
                     outfit = desktop::outfit(&moment.date);
                     mind.tick(&moment, &taste, &mut board);
                     if rx.is_some() {
@@ -581,6 +615,7 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
             continue;
         };
         fit_surface()?;
+        desktop::veil(hwnd, &mut unseen);
         excel::position(hwnd, next)?;
         if renderer.is_none() {
             renderer = Some(paint::Painter::new(&back.cast()?)?)
@@ -641,7 +676,7 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
             frame.time = animation_time;
             journey.position(hwnd, &mut frame, requested)?;
             if !test && !bench {
-                if desktop::sound() {
+                if desktop::audible() {
                     if let Some(odd) = frame.step {
                         audio::play(if odd { "StepOdd" } else { "StepEven" })
                     }
@@ -707,6 +742,24 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
                         ..Default::default()
                     };
                     lines.push(day.report(true));
+                    let facts = briefing::Facts {
+                        meetings: Some(vec![
+                            (570, "Stand-up".into()),
+                            (660, "Design review of the new page".into()),
+                        ]),
+                        pulls: Some(briefing::Pulls {
+                            mine: vec![("awesom-o".into(), 2, "Speech, shows and a report".into())],
+                            count: 1,
+                            reviews: 2,
+                        }),
+                    };
+                    let left = stats::Left {
+                        source: "Claude".into(),
+                        project: "meritax".into(),
+                        state: stats::State::Asked,
+                        ..Default::default()
+                    };
+                    lines.extend(briefing::text(&facts, &[left], true, false));
                     let lines: Vec<_> = lines.iter().map(String::as_str).collect();
                     bubble::capture(&lines)?;
                     for id in 0..idle::GESTURES.len() {

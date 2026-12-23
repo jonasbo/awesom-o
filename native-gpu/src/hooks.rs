@@ -274,6 +274,10 @@ pub fn utc() -> i64 {
         + 621355968000000000;
     ticks as i64
 }
+/// .NET ticks to Unix seconds.
+pub fn unix(ticks: i64) -> u64 {
+    ((ticks - 621355968000000000) / 10_000_000).max(0) as u64
+}
 pub fn signal(event: Event, test: bool) -> crate::Fallible<()> {
     let (name, _) = identity(test).ok_or_else(io::Error::last_os_error)?;
     let data = serde_json::to_vec(&event)?;

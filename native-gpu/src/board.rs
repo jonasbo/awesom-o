@@ -3,6 +3,10 @@ use std::collections::{HashMap, HashSet};
 /// What an event meant, for his remarks and the daily report. Times are in milliseconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum News {
+    /// Works again, after a prompt or after he lost track of it.
+    Started,
+    /// Stopped or closed by the user.
+    Closed,
     Asked,
     Answered(u64),
     Done(u64),
@@ -292,6 +296,7 @@ impl Board {
             session.pids = e.pids.clone();
         }
         let (revision, asked) = (session.revision, session.asked);
+        let started = e.kind == "UserPromptSubmit" || session.priority == 0;
         session.accept(e, now);
         if session.revision == revision {
             return;
@@ -309,7 +314,11 @@ impl Board {
             (Some(at), None) => tell(News::Answered(now.saturating_sub(at))),
             _ => {}
         }
+        if started && matches!(session.priority, 40..=54) {
+            tell(News::Started)
+        }
         match (session.detail, session.pose) {
+            ("Session closed" | "Interrupted", _) => tell(News::Closed),
             ("Turn ended", _) => {
                 session.lamp = Lamp::Green;
                 tell(News::Done(now.saturating_sub(session.began)))
@@ -328,6 +337,12 @@ impl Board {
             }
             _ => {}
         }
+    }
+    /// Busy now, without a question for the user.
+    pub fn working(&self, source: &str, session: &str) -> bool {
+        self.rows
+            .get(&(source.into(), session.into()))
+            .is_some_and(|s| matches!(s.priority, 40..=54))
     }
     /// The user went to look at a waiting session.
     pub fn seen(&mut self, source: &str, session: &str) {
@@ -432,6 +447,7 @@ mod tests {
         assert_eq!(
             news,
             [
+                News::Started,
                 News::Asked,
                 News::Answered(39000),
                 News::Failed,
@@ -453,7 +469,7 @@ mod tests {
             b.accept(e, i as u64 * 100);
         }
         let news: Vec<_> = b.news.iter().map(|n| n.news).collect();
-        assert_eq!(news, [News::Passed, News::Failed]);
+        assert_eq!(news, [News::Started, News::Passed, News::Failed]);
     }
     #[test]
     fn repeated_tool_calls_stay_on_screen() {

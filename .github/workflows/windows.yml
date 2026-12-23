@@ -39,6 +39,8 @@ jobs:
         env:
           AWESOMO_NATIVE: ${{ github.workspace }}\native-gpu\target\release\awesomo-gpu.exe
 
+      - run: .\Microsoft365.ps1 -SelfTest
+
       # Plays the desktop test and draws every action, hat and speech bubble.
       - name: Draw everything
         run: |

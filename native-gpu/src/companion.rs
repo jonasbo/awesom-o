@@ -1,10 +1,15 @@
 //! His head: decides what he says and when he puts on a show.
 use crate::{
     board::{Board, Item, News},
+    briefing::{self, Fact, Facts},
     desktop, stats, usage,
     voice::{self, Random, Topic},
 };
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    sync::mpsc::{Receiver, TryRecvError},
+};
 use windows::Win32::{
     System::SystemInformation::{GetLocalTime, GetTickCount},
     UI::{
@@ -17,6 +22,12 @@ const SECOND: u64 = 1000;
 const MINUTE: u64 = 60 * SECOND;
 /// Turns that end sooner than this are not worth a remark.
 const SHORT: u64 = 20 * SECOND;
+/// The briefing goes on without a source that takes longer.
+const PATIENCE: u64 = 12 * SECOND;
+/// Minutes since midnight: the morning is from five to noon.
+const MORNING: std::ops::Range<u32> = 300..720;
+/// Days that he remembers unfinished work.
+const MEMORY: usize = 5;
 
 pub enum Request {
     Poke,
@@ -24,6 +35,7 @@ pub enum Request {
     Focus(u32),
     Report,
     Pitch,
+    Briefing,
 }
 thread_local! {
     static REQUESTS: RefCell<Vec<Request>> = const { RefCell::new(Vec::new()) };
@@ -51,9 +63,12 @@ pub struct Moment {
     pub away: u64,
     /// A game, a presentation or a full-screen app.
     pub busy: bool,
+    /// He stepped aside for a call.
+    pub aside: bool,
 }
 impl Moment {
     pub fn read(now: u64) -> Self {
+        let aside = desktop::aside();
         unsafe {
             let time = GetLocalTime();
             let mut input = LASTINPUTINFO {
@@ -70,7 +85,10 @@ impl Moment {
                 date: format!("{:04}-{:02}-{:02}", time.wYear, time.wMonth, time.wDay),
                 clock: time.wHour as u32 * 60 + time.wMinute as u32,
                 away,
-                busy: SHQueryUserNotificationState().is_ok_and(|s| s != QUNS_ACCEPTS_NOTIFICATIONS),
+                busy: aside
+                    || SHQueryUserNotificationState()
+                        .is_ok_and(|s| s != QUNS_ACCEPTS_NOTIFICATIONS),
+                aside,
             }
         }
     }
@@ -84,6 +102,7 @@ pub struct Taste {
     pub paused: bool,
     /// Minutes since midnight for the daily report.
     pub report: Option<u32>,
+    pub briefing: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -91,6 +110,20 @@ struct Speech {
     text: String,
     until: u64,
     rank: u8,
+}
+/// The briefing that he prepares.
+struct Brief {
+    rx: Receiver<Fact>,
+    facts: Facts,
+    end: u64,
+    asked: bool,
+}
+/// What happened while he was away for a call.
+#[derive(Default)]
+struct Missed {
+    turns: u32,
+    asked: Vec<(String, String)>,
+    alarms: Vec<String>,
 }
 enum Timer {
     Off,
@@ -117,6 +150,12 @@ pub struct Companion {
     timer: Timer,
     warned: HashMap<&'static str, (u64, u32)>,
     chatter: u64,
+    aside: bool,
+    missed: Missed,
+    brief: Option<Brief>,
+    collect: fn() -> Receiver<Fact>,
+    /// Meetings from the Microsoft 365 script, in minutes since midnight.
+    pub agenda: Vec<u32>,
     pub day: stats::Day,
     dirty: bool,
 }
@@ -135,6 +174,11 @@ impl Companion {
             timer: Timer::Off,
             warned: HashMap::new(),
             chatter,
+            aside: false,
+            missed: Missed::default(),
+            brief: None,
+            collect: briefing::collect,
+            agenda: vec![],
             day,
             dirty: false,
         }
@@ -167,11 +211,17 @@ impl Companion {
             Timer::Focus { end, .. } | Timer::Break { end, .. } => end,
             Timer::Off => u64::MAX,
         };
+        if self.brief.is_some() && !self.aside {
+            return 250;
+        }
+        if self.aside {
+            return 2000;
+        }
         // The daily report and the limits have no timer of their own.
         due.saturating_sub(now).clamp(1, MINUTE) as u32
     }
     fn say(&mut self, text: String, rank: u8, now: u64, seconds: u64) {
-        if text.is_empty() || self.speech.as_ref().is_some_and(|s| s.rank > rank) {
+        if self.aside || text.is_empty() || self.speech.as_ref().is_some_and(|s| s.rank > rank) {
             return;
         }
         self.speech = Some(Speech {
@@ -190,16 +240,28 @@ impl Companion {
         self.say(text, rank, now, seconds.max(5))
     }
     fn act(&mut self, name: &'static str, now: u64, ms: u64) {
-        self.show = Some((name, now + ms))
+        if !self.aside {
+            self.show = Some((name, now + ms))
+        }
     }
     fn hear(&mut self, item: Item, taste: &Taste, now: u64) {
         let at = (item.source.as_str(), item.project.as_str());
-        let calm = taste.paused || self.focusing();
+        let calm = taste.paused || self.focusing() || self.aside;
+        self.day.follow(&item);
         match item.news {
-            News::Asked => self.day.waits += 1,
+            News::Started | News::Closed => {}
+            News::Asked => {
+                self.day.waits += 1;
+                if self.aside {
+                    self.missed
+                        .asked
+                        .push((item.source.clone(), item.session.clone()))
+                }
+            }
             News::Answered(ms) => self.day.waited_seconds += ms / SECOND,
             News::Done(ms) => {
                 self.day.turns += 1;
+                self.missed.turns += self.aside as u32;
                 if !calm && ms >= SHORT {
                     self.tell(taste, Topic::Done, at, 1, now);
                     self.recent = now + 20 * SECOND;
@@ -240,6 +302,9 @@ impl Companion {
     }
     /// Remarks about a desktop alert.
     pub fn alert(&mut self, action: &str, what: &str, lead: u32, taste: &Taste, now: u64) {
+        if self.aside && action == "Alarm" {
+            self.missed.alarms.push(what.into())
+        }
         let topic = match action {
             "Mail" => Topic::Mail,
             "Meeting" => Topic::Meeting(lead),
@@ -282,12 +347,102 @@ impl Companion {
             }
             Request::Report => self.report(taste, now),
             Request::Pitch => self.pitch(now),
+            Request::Briefing => self.prepare(true, now),
         }
     }
     fn report(&mut self, taste: &Taste, now: u64) {
         self.act("Presenting", now, 14 * SECOND);
         // An answer to the user, so also when his voice is off.
         self.say(self.day.report(taste.voice == "Robot"), 2, now, 14)
+    }
+    fn prepare(&mut self, asked: bool, now: u64) {
+        self.brief = Some(Brief {
+            rx: (self.collect)(),
+            facts: Facts::default(),
+            end: now + PATIENCE,
+            asked,
+        })
+    }
+    /// Collects the answers, and speaks when they are in and the user has time.
+    fn brief(&mut self, m: &Moment, taste: &Taste, board: &Board, free: bool) {
+        let Some(b) = &mut self.brief else { return };
+        let complete = loop {
+            match b.rx.try_recv() {
+                Ok(Fact::Meetings(list)) => b.facts.meetings = list,
+                Ok(Fact::Pulls(pulls)) => b.facts.pulls = pulls,
+                Err(TryRecvError::Empty) => break false,
+                Err(TryRecvError::Disconnected) => break true,
+            }
+        };
+        if !(complete || m.now >= b.end) {
+            return;
+        }
+        let asked = b.asked;
+        if !asked && !MORNING.contains(&m.clock) {
+            self.brief = None;
+            return;
+        }
+        if !(asked || free) {
+            return;
+        }
+        let mut facts = std::mem::take(&mut b.facts);
+        self.brief = None;
+        if !self.agenda.is_empty() {
+            let known = facts.meetings.get_or_insert_default();
+            for at in &self.agenda {
+                if !known.iter().any(|k| k.0 == *at) {
+                    known.push((*at, String::new()))
+                }
+            }
+        }
+        if let Some(list) = &mut facts.meetings {
+            // One that began five minutes ago can still use a reminder.
+            list.retain(|k| k.0 + 5 >= m.clock);
+            list.sort()
+        }
+        let open: Vec<_> = self
+            .day
+            .left
+            .iter()
+            .rev()
+            .filter(|l| l.told.is_empty() || l.told == m.date)
+            // An agent that he sees at work now is not left behind.
+            .filter(|l| !board.working(&l.source, &l.session))
+            .cloned()
+            .collect();
+        let Some(text) = briefing::text(&facts, &open, taste.voice == "Robot", asked) else {
+            return;
+        };
+        for l in &mut self.day.left {
+            if open.contains(l) {
+                l.told = m.date.clone()
+            }
+        }
+        self.dirty = true;
+        desktop::wake();
+        self.act("Presenting", m.now, 14 * SECOND);
+        self.say(text, 2, m.now, 30)
+    }
+    /// After a call he tells what he kept to himself.
+    fn catch_up(&mut self, now: u64) {
+        let missed = std::mem::take(&mut self.missed);
+        let waiting: Vec<_> = self
+            .day
+            .left
+            .iter()
+            .filter(|l| l.state == stats::State::Asked)
+            .filter(|l| {
+                missed
+                    .asked
+                    .iter()
+                    .any(|a| a.0 == l.source && a.1 == l.session)
+            })
+            .collect();
+        if missed.turns > 0 || !waiting.is_empty() || !missed.alarms.is_empty() {
+            let text = briefing::missed(missed.turns, &waiting, &missed.alarms);
+            desktop::wake();
+            self.say(text, 2, now, 14)
+        }
     }
     fn pitch(&mut self, now: u64) {
         let text = voice::pitch(&mut self.random);
@@ -360,8 +515,21 @@ impl Companion {
     pub fn tick(&mut self, m: &Moment, taste: &Taste, board: &mut Board) {
         let now = m.now;
         if self.day.roll(&m.date) {
+            // Only work of the last days that he was on.
+            let mut days: Vec<_> = self.day.left.iter().map(|l| l.date.clone()).collect();
+            days.sort();
+            days.dedup();
+            if days.len() > MEMORY {
+                let first = days[days.len() - MEMORY].clone();
+                self.day.left.retain(|l| l.date >= first)
+            }
             self.dirty = true
         }
+        if m.aside && !self.aside {
+            self.speech = None;
+            self.show = None
+        }
+        self.aside = m.aside;
         if self.speech.as_ref().is_some_and(|s| s.until <= now) {
             self.speech = None
         }
@@ -383,11 +551,13 @@ impl Companion {
             Timer::Focus { end, .. } => Some(end.saturating_sub(now)),
             _ => None,
         });
-        self.limits(usage::top(), taste, now);
+        if !self.aside {
+            self.limits(usage::top(), taste, now)
+        }
         // A waiting agent has the last word until someone answers.
         let waiting = board
             .top(now)
-            .filter(|_| !taste.paused)
+            .filter(|_| !taste.paused && !m.aside)
             .and_then(|s| Some((s, s.waiting(now)?)))
             .map(|(s, ms)| {
                 let level = match ms / SECOND {
@@ -429,6 +599,24 @@ impl Companion {
         }
         let present = m.away < MINUTE && !m.busy;
         let free = present && self.speech.is_none() && self.waiting.is_none();
+        if free {
+            self.catch_up(now)
+        }
+        if free
+            && taste.briefing
+            && !taste.paused
+            && !self.day.briefed
+            && MORNING.contains(&m.clock)
+        {
+            self.day.briefed = true;
+            self.dirty = true;
+            if self.brief.is_none() {
+                self.prepare(false, now)
+            }
+        }
+        let free = free && self.speech.is_none();
+        self.brief(m, taste, board, free);
+        let free = free && self.speech.is_none();
         if let Some(at) = taste.report {
             // Not hours later, when he starts in the evening.
             if free && !self.day.reported && !self.day.empty() && (at..at + 180).contains(&m.clock)
@@ -467,6 +655,7 @@ mod tests {
             clock: 600,
             away: 0,
             busy: false,
+            aside: false,
         }
     }
     fn taste() -> Taste {
@@ -476,6 +665,7 @@ mod tests {
             celebrate: true,
             paused: false,
             report: Some(1020),
+            briefing: false,
         }
     }
     fn news(news: News) -> Item {
@@ -489,6 +679,119 @@ mod tests {
     fn setup() -> (Companion, Board) {
         REQUESTS.take();
         (Companion::new(1, Default::default()), Board::default())
+    }
+    #[test]
+    fn briefs_once_in_the_morning() {
+        let (mut c, mut b) = setup();
+        c.collect = || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let meetings = vec![(660, "Review".into()), (560, "Past".into())];
+            tx.send(Fact::Meetings(Some(meetings))).unwrap();
+            rx
+        };
+        let taste = Taste {
+            briefing: true,
+            ..taste()
+        };
+        c.day.roll("2026-12-22");
+        b.news.push(news(News::Asked));
+        c.tick(
+            &Moment {
+                date: "2026-12-22".into(),
+                clock: 1400,
+                ..moment(0)
+            },
+            &taste,
+            &mut b,
+        );
+        assert!(!c.day.briefed);
+        // Nobody is there yet.
+        let mut m = moment(1000);
+        m.away = 10 * MINUTE;
+        c.tick(&m, &taste, &mut b);
+        assert!(!c.day.briefed);
+        c.agenda = vec![660, 700];
+        c.tick(&moment(2000), &taste, &mut b);
+        assert!(c.day.briefed);
+        assert_eq!(
+            (c.words(), c.show()),
+            (
+                Some("Good morning.\n2 meetings today:\n11:00 Review\n11:40\nLeft unfinished:\nClaude waits for you in meritax"),
+                Some("Presenting")
+            )
+        );
+        for now in [40_000, 80_000] {
+            c.tick(&moment(now), &taste, &mut b);
+            assert_eq!(c.words(), None);
+        }
+        // It comes again when asked for, but not the next morning.
+        request(Request::Briefing);
+        c.tick(&moment(90_000), &taste, &mut b);
+        assert!(c.words().unwrap().contains("Claude waits"));
+        c.agenda.clear();
+        let next = Moment {
+            date: "2026-12-24".into(),
+            ..moment(200_000)
+        };
+        c.tick(&next, &taste, &mut b);
+        assert!(!c.words().unwrap().contains("Claude waits"));
+    }
+    #[test]
+    fn a_slow_source_does_not_stop_the_briefing() {
+        let (mut c, mut b) = setup();
+        c.collect = || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::mem::forget(tx);
+            rx
+        };
+        request(Request::Briefing);
+        c.tick(&moment(0), &taste(), &mut b);
+        assert_eq!((c.words(), c.wake_after(0)), (None, 250));
+        c.tick(&moment(PATIENCE), &taste(), &mut b);
+        assert!(c.words().unwrap().starts_with("Your day:"));
+    }
+    #[test]
+    fn keeps_quiet_during_a_call() {
+        let (mut c, mut b) = setup();
+        let call = |now| Moment {
+            busy: true,
+            aside: true,
+            ..moment(now)
+        };
+        b.news.push(news(News::Done(60_000)));
+        c.tick(&moment(0), &taste(), &mut b);
+        assert!(c.words().is_some());
+        c.tick(&call(1000), &taste(), &mut b);
+        assert_eq!(c.words(), None);
+        for i in 1..=3 {
+            b.news.push(news(News::Failed));
+            b.news.push(news(News::Done(60_000)));
+            c.tick(&call(1000 + i * 1000), &taste(), &mut b);
+            assert_eq!((c.words(), c.show()), (None, None));
+        }
+        c.alert("Alarm", "example.com", 0, &taste(), 5000);
+        let ask = Event {
+            source: "Claude".into(),
+            session: "b".into(),
+            project: "swiftbox".into(),
+            kind: "PermissionRequest".into(),
+            stamp: 1,
+            ..Default::default()
+        };
+        b.accept(ask, 6000);
+        c.tick(&call(6000), &taste(), &mut b);
+        assert_eq!(
+            (c.words(), c.impatience(), c.wake_after(6000)),
+            (None, 0, 2000)
+        );
+        // The open question comes first, then the rest.
+        c.tick(&moment(10_000), &taste(), &mut b);
+        assert_eq!(c.words(), Some("Claude needs approval in swiftbox."));
+        request(Request::Seen("Claude".into(), "b".into()));
+        c.tick(&moment(11_000), &taste(), &mut b);
+        assert_eq!(c.words(), Some("During your call:\n3 agent turns finished\nClaude waits for you in swiftbox\nexample.com needs a look"));
+        c.tick(&moment(60_000), &taste(), &mut b);
+        assert_eq!(c.words(), None);
     }
     #[test]
     fn funerals_and_capes() {

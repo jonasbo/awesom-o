@@ -78,6 +78,7 @@ fn distance(x: f32, y: f32, w: f32, h: f32, pad: f32, tail: Tail) -> f32 {
 #[derive(Default)]
 pub struct Bubble {
     window: HWND,
+    unseen: Option<bool>,
     shown: Option<(String, i32, Tail)>,
     size: (i32, i32),
     measured: Option<(String, i32)>,
@@ -147,6 +148,7 @@ impl Bubble {
         let (w, h) = self.size;
         let place = spot(r, m.rcWork, w, h, hat, font);
         let window = self.window()?;
+        desktop::veil(window, &mut self.unseen);
         let same = self
             .shown
             .as_ref()
@@ -334,6 +336,13 @@ pub unsafe fn smoke(robot: HWND) -> Fallible<()> {
         || (r.right - r.left, r.bottom - r.top) != bubble.size
     {
         return Err("The speech bubble is not where it should be".into());
+    }
+    let mut affinity = 0;
+    for window in [robot, bubble.window] {
+        GetWindowDisplayAffinity(window, &mut affinity)?;
+        if affinity != WDA_EXCLUDEFROMCAPTURE.0 {
+            return Err("Screen sharing would show him".into());
+        }
     }
     bubble.update(robot, None, false)?;
     if IsWindowVisible(bubble.window).as_bool() {

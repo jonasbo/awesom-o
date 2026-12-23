@@ -20,7 +20,20 @@ Click him while an agent waits, or in the 20 seconds after it finished, to go to
 
 The needle on his chest shows the fullest 5-hour or weekly limit of Codex and Claude, and the red part starts at 80%. He warns at 80% and 95%. Codex limits need nothing. For Claude, choose **Show Claude limits on his gauge** in the tray menu. That adds a status line to Claude Code, because only a status line receives the limits. It works in the terminal, for Claude subscriptions, and leaves a status line of your own alone. In that case let your script pass its input to `awesomo-native.exe --statusline`. The buttons light up red for a failed turn or test run, yellow for a waiting agent and green for a finished turn.
 
-**Focus timer** puts him to work beside you. Until it ends he only mentions waiting agents, limits and alerts. Then he rings, and complains if you do not take a break. **Daily report** counts turns, test runs, waiting time and focus minutes. It appears at 17:00 or a time you pick, once you are at the computer. The counts are in `today.json` next to the preferences, without project names, and start over every day.
+**Focus timer** puts him to work beside you. Until it ends he only mentions waiting agents, limits and alerts. Then he rings, and complains if you do not take a break. **Daily report** counts turns, test runs, waiting time and focus minutes. It appears at 17:00 or a time you pick, once you are at the computer. The counts are in `today.json` next to the preferences and start over every day. That file also keeps the project names of unfinished agent work, for the morning briefing.
+
+**Morning briefing** appears once a day between 05:00 and 12:00, when you are at the computer. It tells three things, and stays away if there is nothing to tell:
+
+- Today's meetings. He reads them from classic Outlook if it is open. The new Outlook does not allow that. Microsoft365.ps1 with -Calendar or -Meetings also works if its source is on under Desktop alerts, but it only passes the times.
+- Your open pull requests, and how many wait for your review. He asks the [GitHub CLI](https://cli.github.com), so install `gh` and run `gh auth login` once. He does not see or store its token.
+- Agents that waited for you, stopped with an error, left failing tests or did not finish. He tells it on one morning only and forgets it after five working days.
+
+**Show now** repeats it at any time, and says which source is missing.
+
+**Calls and screen sharing** has two choices, which are both on:
+
+- **Step aside during calls**: he walks off the screen and makes no sound or notification while an app uses the microphone or camera for longer than ten seconds, during a PowerPoint slide show, and in the presentation mode of Windows. He returns about 20 seconds after it ends and sums up what he kept to himself. Windows records which app uses the microphone, and he looks at that record every two seconds. He never opens the microphone. If an app listens all day, mark it in the same menu as not a call. **Show assistant** brings him back during a call. A call that you join without a microphone or camera goes unnoticed.
+- **Stay out of shared screens and screenshots**: you see him and his bubble, but shared screens, recordings and your own screenshots do not. Turn it off to take his picture. It needs Windows 10 version 2004 or newer. The tray menu and the settings windows are not covered.
 
 Three failed test runs in a row in one project earn a funeral. 10, 25 and every 50 passes in a row earn a cape. Poke him five times in four seconds and his head comes loose. When he is bored for 45 to 90 minutes he pitches a movie, never during a focus timer, a full-screen app or while agents work. **Outfit** follows the season: a Santa hat from 6 to 26 December, a party hat at New Year, bunny ears at Easter and a witch hat before Halloween.
 

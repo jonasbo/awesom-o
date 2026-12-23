@@ -8,7 +8,10 @@ use std::{
         mpsc::{sync_channel, Receiver, SyncSender},
     },
 };
-use windows::Win32::System::{Com::*, Ole::GetActiveObject};
+use windows::Win32::System::{
+    Com::*,
+    Ole::{GetActiveObject, DISPID_PROPERTYPUT},
+};
 
 // Excel.Application and its outgoing AppEvents dispinterface.
 const EXCEL: GUID = GUID::from_u128(0x00024500_0000_0000_c000_000000000046);
@@ -140,19 +143,27 @@ static TABLE: IDispatch_Vtbl = IDispatch_Vtbl {
     Invoke: invoke,
 };
 
-unsafe fn call(obj: &IDispatch, key: PCWSTR, arg: Option<i32>) -> windows::core::Result<VARIANT> {
+/// Calls a method or property by name.
+pub unsafe fn member(
+    obj: &IDispatch,
+    key: PCWSTR,
+    flags: DISPATCH_FLAGS,
+    args: &mut [VARIANT],
+) -> windows::core::Result<VARIANT> {
     let mut id = 0;
     obj.GetIDsOfNames(&GUID::zeroed(), &key, 1, LCID, &mut id)?;
-    let mut params = DISPPARAMS::default();
-    let mut v;
-    let flags = if let Some(n) = arg {
-        v = VARIANT::from(n);
-        params.cArgs = 1;
-        params.rgvarg = &mut v;
-        DISPATCH_METHOD
-    } else {
-        DISPATCH_PROPERTYGET
+    args.reverse();
+    let mut params = DISPPARAMS {
+        cArgs: args.len() as u32,
+        rgvarg: args.as_mut_ptr(),
+        ..Default::default()
     };
+    // A new value for a property has a name of its own.
+    let mut put = DISPID_PROPERTYPUT;
+    if flags == DISPATCH_PROPERTYPUT {
+        params.cNamedArgs = 1;
+        params.rgdispidNamedArgs = &mut put;
+    }
     let mut result = VARIANT::default();
     obj.Invoke(
         id,
@@ -165,6 +176,12 @@ unsafe fn call(obj: &IDispatch, key: PCWSTR, arg: Option<i32>) -> windows::core:
         None,
     )?;
     Ok(result)
+}
+unsafe fn call(obj: &IDispatch, key: PCWSTR, arg: Option<i32>) -> windows::core::Result<VARIANT> {
+    match arg {
+        Some(n) => member(obj, key, DISPATCH_METHOD, &mut [n.into()]),
+        None => member(obj, key, DISPATCH_PROPERTYGET, &mut []),
+    }
 }
 unsafe fn cell_edge(app: &IDispatch) -> windows::core::Result<(i32, i32)> {
     let cell = IDispatch::try_from(&call(app, w!("ActiveCell"), None)?)?;
@@ -184,7 +201,7 @@ unsafe fn cell_edge(app: &IDispatch) -> windows::core::Result<(i32, i32)> {
     ))
 }
 
-struct Apartment;
+pub struct Apartment;
 impl Drop for Apartment {
     fn drop(&mut self) {
         unsafe { CoUninitialize() }

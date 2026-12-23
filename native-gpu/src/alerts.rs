@@ -108,6 +108,18 @@ pub struct Queue {
     signal: Option<Notice>,
 }
 impl Queue {
+    /// The known meetings, in UTC ticks.
+    pub fn starts(&self, enabled: impl Fn(&str) -> bool) -> Vec<i64> {
+        let mut all: Vec<_> = SOURCES[..2]
+            .iter()
+            .zip(&self.snapshots)
+            .filter(|(source, _)| enabled(source))
+            .flat_map(|(_, starts)| starts.iter().copied())
+            .collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
     pub fn excel(&mut self, action: &'static str, now: u64, busy: bool) {
         if busy || self.current.is_some() || !self.pending.is_empty() {
             return;
@@ -298,6 +310,8 @@ mod tests {
             assert_eq!(e.starts.as_deref(), Some([1, start].as_slice()));
             q.receive(e, 0, false, false, |_| true);
         }
+        assert_eq!(q.starts(|_| true), [1, start]);
+        assert!(q.starts(|_| false).is_empty());
         assert_eq!(q.schedule(0, utc, 0, |_| true), u32::MAX);
         assert_eq!(q.schedule(0, utc, 3, |_| true), 60001);
         q.schedule(0, utc, 5, |_| false);
