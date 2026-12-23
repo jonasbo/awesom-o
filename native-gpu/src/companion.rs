@@ -1,5 +1,6 @@
 //! His head: decides what he says and when he puts on a show.
 use crate::{
+    ask,
     board::{Board, Item, News},
     briefing::{self, Fact, Facts},
     desktop, stats, usage,
@@ -36,6 +37,7 @@ pub enum Request {
     Report,
     Pitch,
     Briefing,
+    Ask(String),
 }
 thread_local! {
     static REQUESTS: RefCell<Vec<Request>> = const { RefCell::new(Vec::new()) };
@@ -153,6 +155,10 @@ pub struct Companion {
     aside: bool,
     missed: Missed,
     brief: Option<Brief>,
+    talk: ask::Talk,
+    /// The question that Claude is answering.
+    question: Option<(String, Receiver<ask::Answer>)>,
+    answer: fn(String, bool, &str, u32) -> Receiver<ask::Answer>,
     collect: fn() -> Receiver<Fact>,
     /// Meetings from the Microsoft 365 script, in minutes since midnight.
     pub agenda: Vec<u32>,
@@ -177,6 +183,9 @@ impl Companion {
             aside: false,
             missed: Missed::default(),
             brief: None,
+            talk: ask::Talk::default(),
+            question: None,
+            answer: ask::ask,
             collect: briefing::collect,
             agenda: vec![],
             day,
@@ -211,7 +220,7 @@ impl Companion {
             Timer::Focus { end, .. } | Timer::Break { end, .. } => end,
             Timer::Off => u64::MAX,
         };
-        if self.brief.is_some() && !self.aside {
+        if (self.brief.is_some() || self.question.is_some()) && !self.aside {
             return 250;
         }
         if self.aside {
@@ -314,7 +323,46 @@ impl Companion {
         };
         self.tell(taste, topic, ("", ""), 2, now)
     }
-    fn obey(&mut self, request: Request, board: &mut Board, taste: &Taste, now: u64) {
+    /// Sends a question to Claude. The answer to the user goes before anything else he says.
+    fn ask(&mut self, question: String, m: &Moment, robot: bool) {
+        if self.question.is_some() {
+            return self.say("One question at a time, please.".into(), 4, m.now, 5);
+        }
+        let prompt = self.talk.prompt(&question, m.now);
+        self.question = Some((question, (self.answer)(prompt, robot, &m.date, m.clock)));
+        self.act("Thinking", m.now, 95 * SECOND);
+        let text = if robot {
+            "Beep. Computing…"
+        } else {
+            "Thinking…"
+        };
+        self.say(text.into(), 4, m.now, 95)
+    }
+    fn hear_answer(&mut self, now: u64) {
+        // During a call the answer waits.
+        let Some((question, rx)) = self.question.as_ref().filter(|_| !self.aside) else {
+            return;
+        };
+        let answer = match rx.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(_) => Err("I lost the answer.".into()),
+            Ok(answer) => answer,
+        };
+        if let Ok(text) = &answer {
+            self.talk.remember(question, text, now)
+        }
+        self.question = None;
+        if self.show.is_some_and(|s| s.0 == "Thinking") {
+            self.show = None
+        }
+        let text = answer.unwrap_or_else(|error| error);
+        // Time to notice it and to read it calmly.
+        let seconds = 8 + text.split_whitespace().count() as u64 / 2;
+        desktop::wake();
+        self.say(text, 4, now, seconds)
+    }
+    fn obey(&mut self, request: Request, board: &mut Board, taste: &Taste, m: &Moment) {
+        let now = m.now;
         match request {
             Request::Poke => {
                 self.pokes.retain(|at| at + 4 * SECOND > now);
@@ -348,6 +396,7 @@ impl Companion {
             Request::Report => self.report(taste, now),
             Request::Pitch => self.pitch(now),
             Request::Briefing => self.prepare(true, now),
+            Request::Ask(question) => self.ask(question, m, taste.voice == "Robot"),
         }
     }
     fn report(&mut self, taste: &Taste, now: u64) {
@@ -544,8 +593,9 @@ impl Companion {
             self.hear(item, taste, now)
         }
         for request in REQUESTS.take() {
-            self.obey(request, board, taste, now)
+            self.obey(request, board, taste, m)
         }
+        self.hear_answer(now);
         self.time(m, taste);
         FOCUS.set(match self.timer {
             Timer::Focus { end, .. } => Some(end.saturating_sub(now)),
@@ -575,7 +625,9 @@ impl Companion {
                     .waiting
                     .as_ref()
                     .is_some_and(|w| w.0 == who && w.1 == place && w.2 == level);
-                if !same {
+                let answering = self.speech.as_ref().is_some_and(|s| s.rank == 4);
+                // After an answer he comes back to it.
+                if !answering && (!same || self.speech.is_none()) {
                     self.speech = None;
                     self.tell(
                         taste,
@@ -592,7 +644,9 @@ impl Companion {
                 }
             }
             None => {
-                if self.waiting.take().is_some() {
+                if self.waiting.take().is_some()
+                    && self.speech.as_ref().is_some_and(|s| s.rank == 3)
+                {
                     self.speech = None
                 }
             }
@@ -679,6 +733,60 @@ mod tests {
     fn setup() -> (Companion, Board) {
         REQUESTS.take();
         (Companion::new(1, Default::default()), Board::default())
+    }
+    #[test]
+    fn answers_questions_first() {
+        let (mut c, mut b) = setup();
+        c.answer = |prompt, _, _, _| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(if prompt.contains("fail") {
+                Err("No".into())
+            } else {
+                Ok(format!("<{prompt}>"))
+            })
+            .unwrap();
+            rx
+        };
+        let ask = Event {
+            source: "Claude".into(),
+            session: "a".into(),
+            project: "meritax".into(),
+            kind: "PermissionRequest".into(),
+            stamp: 1,
+            ..Default::default()
+        };
+        b.accept(ask, 0);
+        request(Request::Ask("Hi".into()));
+        c.tick(&moment(0), &taste(), &mut b);
+        assert_eq!(c.words(), Some("<Hi>"));
+        // Then the agent that waits is next.
+        c.tick(&moment(20_000), &taste(), &mut b);
+        assert_eq!(c.words(), Some("Claude needs approval in meritax."));
+        request(Request::Ask("fail".into()));
+        c.tick(&moment(21_000), &taste(), &mut b);
+        assert_eq!(c.words(), Some("No"));
+        request(Request::Ask("More".into()));
+        c.tick(&moment(22_000), &taste(), &mut b);
+        let words = c.words().unwrap();
+        assert!(words.contains("User: Hi\nYou: <Hi>") && !words.contains("fail"));
+    }
+    #[test]
+    fn thinks_until_the_answer_comes() {
+        let (mut c, mut b) = setup();
+        c.answer = |_, _, _, _| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::mem::forget(tx);
+            rx
+        };
+        request(Request::Ask("Hi".into()));
+        c.tick(&moment(0), &taste(), &mut b);
+        assert_eq!(
+            (c.words(), c.show(), c.wake_after(0)),
+            (Some("Thinking…"), Some("Thinking"), 250)
+        );
+        request(Request::Ask("Hello?".into()));
+        c.tick(&moment(1000), &taste(), &mut b);
+        assert_eq!(c.words(), Some("One question at a time, please."));
     }
     #[test]
     fn briefs_once_in_the_morning() {

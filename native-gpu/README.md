@@ -22,6 +22,8 @@ The needle on his chest shows the fullest 5-hour or weekly limit of Codex and Cl
 
 **Focus timer** puts him to work beside you. Until it ends he only mentions waiting agents, limits and alerts. Then he rings, and complains if you do not take a break. **Daily report** counts turns, test runs, waiting time and focus minutes. It appears at 17:00 or a time you pick, once you are at the computer. The counts are in `today.json` next to the preferences and start over every day. That file also keeps the project names of unfinished agent work, for the morning briefing.
 
+Double-click him, or choose **Ask a question…** in the tray menu, to ask him something. [Claude Code](https://code.claude.com/docs) must be installed and signed in, because it answers with your own subscription. The answer appears in his bubble, in at most about 50 words, also when his voice is off. Every question is a new `claude -p` call with a short prompt of its own, without your CLAUDE.md, hooks, plugins or MCP servers. It carries only the last three questions and answers, cut at 500 characters each, and he forgets them after 15 minutes of silence. So the context cannot grow, and nothing is saved. Web search is the only tool that Claude gets there: it cannot read files or run commands.
+
 **Morning briefing** appears once a day between 05:00 and 12:00, when you are at the computer. It tells three things, and stays away if there is nothing to tell:
 
 - Today's meetings. He reads them from classic Outlook if it is open. The new Outlook does not allow that. Microsoft365.ps1 with -Calendar or -Meetings also works if its source is on under Desktop alerts, but it only passes the times.

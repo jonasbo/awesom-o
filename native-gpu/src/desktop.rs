@@ -65,7 +65,7 @@ impl Default for Preferences {
         }
     }
 }
-fn folder() -> Option<PathBuf> {
+pub fn folder() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Awesomo3000"))
 }
 impl Preferences {
@@ -681,6 +681,7 @@ unsafe fn menu(hwnd: HWND) -> windows::core::Result<()> {
     if !status.is_empty() {
         AppendMenuW(m, MF_GRAYED, 0, &HSTRING::from(status.as_str()))?;
     }
+    add(8005, "Ask a question…", false)?;
     add(12, "Agent activity…", false)?;
     add(13, &health::label(), false)?;
     add(
@@ -836,6 +837,10 @@ pub unsafe fn command(hwnd: HWND, id: i32) -> windows::core::Result<()> {
             })
         }
         8002 => claude_limits(hwnd),
+        8005 => {
+            STATE.with_borrow_mut(Desktop::appear);
+            let _ = ask::open(hwnd);
+        }
         8040..=8059 => {
             let apps = microphone_apps();
             STATE.with_borrow_mut(|s| {

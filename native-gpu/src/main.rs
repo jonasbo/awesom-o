@@ -28,6 +28,7 @@ const FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 static MODE: AtomicUsize = AtomicUsize::new(0);
 
 mod alerts;
+mod ask;
 mod audio;
 mod briefing;
 mod bubble;
@@ -258,7 +259,7 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
             if msg.message == WM_QUIT {
                 return Ok(());
             }
-            if !desktop::settings::dialog(&msg) && !panel::dialog(&msg) {
+            if !ask::dialog(&msg) && !desktop::settings::dialog(&msg) && !panel::dialog(&msg) {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -343,6 +344,7 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
                         return Err("Restore failed".into());
                     }
                     bubble::smoke(hwnd)?;
+                    ask::smoke(hwnd)?;
                     saw_return = false;
                     desktop::set_call(true);
                 }

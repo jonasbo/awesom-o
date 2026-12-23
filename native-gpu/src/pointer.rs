@@ -108,6 +108,9 @@ unsafe fn finish(hwnd: HWND, cancelled: bool) {
         if action != "Sleep" {
             companion::request(companion::Request::Poke)
         }
+        if p.double && action != "Sleep" {
+            let _ = ask::open(hwnd);
+        }
         if let Some(next) = click(action, p.double) {
             MODE.store(next, Ordering::Relaxed)
         }
