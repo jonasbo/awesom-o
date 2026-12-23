@@ -87,6 +87,8 @@ if (-not (Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Re
 Stop-Robots
 
 # What the settings and the agent panel write, to see that updates keep and uninstalling removes it.
+# A new Windows account may not have this key yet.
+if (-not (Test-Path $run)) { New-Item $run | Out-Null }
 New-ItemProperty $run $name -Value "`"$exe`"" -Force | Out-Null
 $env:CLAUDE_CONFIG_DIR = "$Work\claude"
 $env:CODEX_HOME = "$Work\codex"

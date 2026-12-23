@@ -63,7 +63,7 @@ impl Day {
                 s => count((s / 60) as u32, "minute", "minutes"),
             };
             lines.push(format!(
-                "{} for you, {time} in total",
+                "{} for you, {time}",
                 count(self.waits, "wait", "waits")
             ));
         }
@@ -92,7 +92,7 @@ fn reports() {
     day.focus_minutes = 50;
     assert_eq!(
         day.report(false),
-        "Today:\n1 agent turn finished\n8 test runs passed, 3 failed\n2 waits for you, 14 minutes in total\n50 minutes of focus"
+        "Today:\n1 agent turn finished\n8 test runs passed, 3 failed\n2 waits for you, 14 minutes\n50 minutes of focus"
     );
     assert!(day.report(true).contains("8 test runs passed, 3 failed"));
     assert!(day.roll("2026-12-24") && day.empty());

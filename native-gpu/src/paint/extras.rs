@@ -235,8 +235,11 @@ impl Painter {
             let v = i as f32 / 12.;
             let y = -262. + 236. * v * p.cape;
             let drift = 70. * v * v;
-            left.push((-150. - 60. * v + drift + wind(v), y + 0.3 * wind(v)));
-            right.push((150. + 90. * v + drift + wind(v), y - 0.5 * wind(v)));
+            left.push((-160. - 95. * v + drift + wind(v), y + 0.3 * wind(v)));
+            right.push((
+                170. + 230. * v + drift + wind(v),
+                y - 60. * v - 0.5 * wind(v),
+            ));
         }
         let fold = |f: f32| -> Vec<Point> {
             left.iter()
@@ -259,18 +262,18 @@ impl Painter {
     /// The sign he makes when nobody answers.
     pub(super) unsafe fn sign(&self, root: Mat, p: Pose, t: f32) {
         let m = root
-            .at(0., -188. + 8. * (t * 3.).sin())
+            .at(0., -222. + 8. * (t * 3.).sin())
             .rotate(0.05 * (t * 2.).sin())
             .scale(p.sign, p.sign);
-        self.block(m, -137., -68., 274., 136., 0x6b4526);
-        self.block(m, -133., -64., 266., 128., 0xdcab70);
-        for i in 0..14 {
-            self.block(m, -133. + 19. * i as f32, -64., 3., 128., 0xd3a066)
+        self.block(m, -172., -72., 344., 144., 0x6b4526);
+        self.block(m, -168., -68., 336., 136., 0xdcab70);
+        for i in 0..17 {
+            self.block(m, -162. + 20. * i as f32, -68., 3., 136., 0xd3a066)
         }
         self.marker(m, "HELLO?", 33., 9., 0x2a1a12);
         for d in [-1., 1.] {
             self.block(
-                m.at(d * 118., -58.).rotate(d * 0.7),
+                m.at(d * 152., -62.).rotate(d * 0.7),
                 -27.,
                 -9.,
                 54.,
@@ -306,8 +309,8 @@ impl Painter {
             stone.push((78. + grow, 0.));
             self.shape(m, &stone, rgb)?;
         }
-        self.marker(m.at(0., -140.), "R.I.P.", 21., 6., 0x3a3633);
-        self.marker(m.at(0., -84.), "BUILD", 24., 7., 0x3a3633);
+        self.marker(m.at(0., -140.), "R.I.P.", 18., 5.5, 0x3a3633);
+        self.marker(m.at(0., -84.), "BUILD", 20., 6., 0x3a3633);
         // A flower.
         let f = m.at(92., 0.).rotate(0.12 + 0.05 * (t * 1.7).sin());
         self.line(f, (0., 0.), (0., -66.), 5., 0x4e7d3c);

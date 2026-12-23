@@ -305,7 +305,7 @@ pub fn pose(p: &mut Pose, name: &str, t: f32) {
         }
         "Sign" => {
             p.sign = ramp(t, 0.1, 0.5);
-            p.paper = 1.;
+            p.show = 1.;
             p.head = 0.12 * (t * 1.3).sin();
             p.tilt = 0.12 * (t * 1.3).sin();
             p.eye_x = 0.;
