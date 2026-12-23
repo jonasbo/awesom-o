@@ -214,7 +214,7 @@ mod tests {
         };
         assert_eq!(
             text(&facts, &[open(State::Asked)], false, false).unwrap(),
-            "Good morning.\n2 meetings today:\n09:30 Stand-up\n14:00\n6 open pull requests of yours:\nawesom-o #2 Speech, shows and a very l…\nswiftbox #7 Fix\nand 4 more\n1 pull request waits for your review.\nLeft unfinished:\nClaude waits for you in meritax"
+            "Good morning.\n2 meetings today:\n09:30 Stand-up\n14:00\n6 open pull requests of yours:\nawesom-o #2 Speech, shows and a very…\nswiftbox #7 Fix\nand 4 more\n1 pull request waits for your review.\nLeft unfinished:\nClaude waits for you in meritax"
         );
     }
     #[test]
