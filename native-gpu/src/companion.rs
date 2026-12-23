@@ -165,8 +165,9 @@ impl Companion {
     pub fn wake_after(&self, now: u64) -> u32 {
         let due = match self.timer {
             Timer::Focus { end, .. } | Timer::Break { end, .. } => end,
-            Timer::Off => return u32::MAX,
+            Timer::Off => u64::MAX,
         };
+        // The daily report and the limits have no timer of their own.
         due.saturating_sub(now).clamp(1, MINUTE) as u32
     }
     fn say(&mut self, text: String, rank: u8, now: u64, seconds: u64) {
@@ -415,8 +416,9 @@ impl Companion {
                     );
                     self.waiting = Some((who, place, level));
                 }
+                // It stays until the wait is over, also when ticks come late.
                 if let Some(s) = self.speech.as_mut().filter(|s| s.rank == 3) {
-                    s.until = now + SECOND
+                    s.until = u64::MAX
                 }
             }
             None => {
