@@ -577,6 +577,23 @@ fn standalone_commands() {
             assert_eq!(e.activity, "Commit")
         }
     }
+    {
+        let mut line = Command::new(&rust)
+            .args(["--statusline", "--test"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = br#"{"rate_limits":{"five_hour":{"used_percentage":42.4,"resets_at":100},"seven_day":{"used_percentage":18,"resets_at":200}}}"#;
+        line.stdin.take().unwrap().write_all(input).unwrap();
+        let out = line.wait_with_output().unwrap();
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap().trim(),
+            "5h 42% · week 18%"
+        );
+        let e = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(e.limits, Some([(42.4, 100), (18., 200)]));
+    }
     for source in ["Codex", "Claude"] {
         for (kind, tool, cmd) in [
             ("PreToolUse", "exec_command", "cargo test"),
@@ -609,6 +626,12 @@ fn standalone_commands() {
                 );
                 let event = rx.recv_timeout(Duration::from_secs(3)).unwrap();
                 assert!(event.stamp > 0);
+                assert_eq!(
+                    event.pids.contains(&std::process::id()),
+                    matches!(kind, "PermissionRequest" | "Stop"),
+                    "{kind} {:?}",
+                    event.pids
+                );
                 assert_eq!(event.source, source);
                 assert_eq!(
                     event.kind,

@@ -34,28 +34,17 @@ jobs:
       - run: cargo test --release --locked
       - run: cargo build --release --locked
 
+      # The commands that agents run, against the finished executable.
+      - run: cargo test --release --locked standalone_commands -- --ignored
+        env:
+          AWESOMO_NATIVE: ${{ github.workspace }}\native-gpu\target\release\awesomo-gpu.exe
+
       # Plays the desktop test and draws every action, hat and speech bubble.
       - name: Draw everything
         run: |
           $test = Start-Process target\release\awesomo-gpu.exe '--smoke', '--capture' -PassThru
           if (-not $test.WaitForExit(120000)) { $test.Kill(); throw 'the desktop test hangs' }
           if ($test.ExitCode) { throw (Get-Content gpu-error.txt -Raw) }
-      - name: Temporary contact sheet
-        run: |
-          Add-Type -AssemblyName System.Drawing
-          $files = @(48..53 | % { "live$_.png" }) + @(500..503 | % { "live$_.png" }) + @("live0.png","live14.png") + @(0..4 | % { "bubble$_.png" })
-          $sheet = [System.Drawing.Bitmap]::new(1808, 1500)
-          $g = [System.Drawing.Graphics]::FromImage($sheet)
-          $g.Clear([System.Drawing.Color]::FromArgb(120,150,160))
-          $i = 0
-          foreach ($f in $files) {
-            $image = [System.Drawing.Image]::FromFile("$pwd\target\$f")
-            $g.DrawImage($image, ($i % 4) * 452, [math]::Floor($i / 4) * 292, $image.Width, $image.Height)
-            $i++
-          }
-          $sheet.Save("$pwd\sheet.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg)
-          $text = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$pwd\sheet.jpg"))
-          for ($k = 0; $k -lt $text.Length; $k += 3000) { "SHEET:" + $text.Substring($k, [math]::Min(3000, $text.Length - $k)) }
       - uses: actions/upload-artifact@v7
         if: always()
         with:

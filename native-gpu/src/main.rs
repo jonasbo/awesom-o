@@ -337,6 +337,7 @@ unsafe fn run(log: &mut String, bench: bool) -> Fallible<()> {
                     {
                         return Err("Restore failed".into());
                     }
+                    bubble::smoke(hwnd)?;
                     desktop::command(hwnd, 2)?;
                 }
                 4 => desktop::command(hwnd, 3)?,

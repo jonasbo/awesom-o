@@ -323,6 +323,24 @@ unsafe fn upload(window: HWND, pixels: &[u32], w: i32, h: i32, place: Spot) -> F
     let _ = DeleteDC(dc);
     Ok(result?)
 }
+/// Shows a label next to the robot and takes it away again.
+pub unsafe fn smoke(robot: HWND) -> Fallible<()> {
+    let mut bubble = Bubble::default();
+    bubble.update(robot, Some("Beep. This is a test."), false)?;
+    let mut r = RECT::default();
+    GetWindowRect(bubble.window, &mut r)?;
+    if !IsWindowVisible(bubble.window).as_bool()
+        || (r.left, r.top) != bubble.at
+        || (r.right - r.left, r.bottom - r.top) != bubble.size
+    {
+        return Err("The speech bubble is not where it should be".into());
+    }
+    bubble.update(robot, None, false)?;
+    if IsWindowVisible(bubble.window).as_bool() {
+        return Err("The speech bubble stays".into());
+    }
+    Ok(())
+}
 /// Writes labels to target/bubble*.png, for layout checks.
 pub unsafe fn capture(words: &[&str]) -> Fallible<()> {
     std::fs::create_dir_all("target")?;
